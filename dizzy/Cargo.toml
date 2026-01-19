@@ -1,0 +1,7 @@
+[package]
+name = "dizzy"
+description = "Macros for safely interacting with DST newtypes"
+edition = "2024"
+version.workspace = true
+
+[dependencies]

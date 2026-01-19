@@ -1,0 +1,9 @@
+[package]
+name = "dizzy-macros"
+edition = "2024"
+version.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
