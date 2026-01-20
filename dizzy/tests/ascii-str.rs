@@ -1,6 +1,7 @@
 use dizzy::DstNewtype;
 
 #[derive(DstNewtype)]
+#[repr(transparent)]
 #[dizzy(invariant = str::is_ascii)]
 #[dizzy(constructor = pub new)]
 #[dizzy(unsafe_constructor = pub new_unchecked)]

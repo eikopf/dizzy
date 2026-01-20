@@ -3,7 +3,6 @@ use quote::quote;
 use syn::{
     Attribute, Data, DeriveInput, Error, Ident, Index, Member, Path, Token, Type, Visibility,
     parse::{Parse, ParseStream},
-    parse_quote,
     punctuated::Punctuated,
     spanned::Spanned,
 };
@@ -17,12 +16,15 @@ mod keyword {
     syn::custom_keyword!(unsafe_constructor);
 }
 
-pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
+pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     // if the input doesn't have the repr(transparent) attribute, insert it. this is necessary
     // because we otherwise have no guarantee that transmuting from the inner type to the newtype
     // is sound
     if !input.attrs.iter().any(attr_is_repr_transparent) {
-        input.attrs.push(parse_quote!(#[repr(transparent)]));
+        return Err(Error::new(
+            input.span(),
+            "`DstNewtype` requires the subject type to be `#[repr(transparent)]`",
+        ));
     }
 
     let ident = &input.ident;

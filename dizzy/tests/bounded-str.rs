@@ -16,6 +16,7 @@ fn bounded_str_invariant(value: &str) -> Result<(), TryFromStrError> {
 }
 
 #[derive(Debug, PartialEq, DstNewtype)]
+#[repr(transparent)]
 #[dizzy(invariant = bounded_str_invariant)]
 #[dizzy(constructor = pub try_from_str)]
 #[dizzy(error = TryFromStrError)]

@@ -6,6 +6,7 @@ const fn slice1_invariant<T>(input: &[T]) -> bool {
 
 /// A non-empty slice.
 #[derive(DstNewtype)]
+#[repr(transparent)]
 #[dizzy(invariant = slice1_invariant, constructor = pub const new)]
 #[dizzy(getter = pub const get)]
 struct Slice1<T> {
