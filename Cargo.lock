@@ -5,11 +5,15 @@ version = 4
 [[package]]
 name = "dizzy"
 version = "0.1.0"
+dependencies = [
+ "dizzy-macros",
+]
 
 [[package]]
 name = "dizzy-macros"
 version = "0.1.0"
 dependencies = [
+ "proc-macro2",
  "quote",
  "syn",
 ]
@@ -39,6 +43,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4d107df263a3013ef9b1879b0df87d706ff80f65a86ea879bd9c31f9b307c2a"
 dependencies = [
  "proc-macro2",
+ "quote",
  "unicode-ident",
 ]
 

@@ -5,3 +5,4 @@ edition = "2024"
 version.workspace = true
 
 [dependencies]
+dizzy-macros = { version = "=0.1.0", path = "../dizzy-macros" }
