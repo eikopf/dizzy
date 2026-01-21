@@ -206,9 +206,13 @@ impl<'a> TryFrom<&'a Data> for NewtypeMember {
 }
 
 // TODO: add the following:
+// - mutable safe and unsafe constructors
 // - impl Clone for Box<Self>
+// - impl TryFrom<&Inner>
 // - Deref (and maybe DerefMut?) to inner
-// - other derives via the inner type?
+// - other derives via the inner type (e.g. Debug, Display)?
+//   - in particular, build up the infrastructure to add additional trait derives in the future,
+//     since i expect this to be extended in future
 // - corresponding owned types (i.e. *Buf types as in PathBuf)
 
 #[derive(Default)]
@@ -394,24 +398,24 @@ fn attr_is_repr_transparent(input: &Attribute) -> bool {
     input.path().is_ident("repr") && input.parse_args_with(keyword::transparent::parse).is_ok()
 }
 
-/// Returns `true` iff `T` is [`Sized`].
-const fn is_sized<T: ?Sized>() -> bool {
-    // this trick is roughly what the `impls` crate uses, just specialised for Sized bounds
-
-    trait NotSized {
-        const SIZEDNESS: bool = false;
-    }
-
-    impl<T: ?Sized> NotSized for T {}
-
-    struct Wrapper<T: ?Sized>(core::marker::PhantomData<T>);
-
-    trait IsSized {
-        const SIZEDNESS: bool = true;
-    }
-
-    // implicit T: Sized bound
-    impl<T> IsSized for Wrapper<T> {}
-
-    Wrapper::<T>::SIZEDNESS
-}
+// /// Returns `true` iff `T` is [`Sized`].
+// const fn is_sized<T: ?Sized>() -> bool {
+//     // this trick is roughly what the `impls` crate uses, just specialised for Sized bounds
+//
+//     trait NotSized {
+//         const SIZEDNESS: bool = false;
+//     }
+//
+//     impl<T: ?Sized> NotSized for T {}
+//
+//     struct Wrapper<T: ?Sized>(core::marker::PhantomData<T>);
+//
+//     trait IsSized {
+//         const SIZEDNESS: bool = true;
+//     }
+//
+//     // implicit T: Sized bound
+//     impl<T> IsSized for Wrapper<T> {}
+//
+//     Wrapper::<T>::SIZEDNESS
+// }
