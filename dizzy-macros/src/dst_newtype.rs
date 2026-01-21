@@ -1,19 +1,28 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
-    Attribute, Data, DeriveInput, Error, Ident, Index, Member, Path, Token, Type, Visibility,
+    Attribute, Data, DeriveInput, Error, Generics, Ident, Index, Member, Path, Token, Type,
+    Visibility, parenthesized,
     parse::{Parse, ParseStream},
+    parse_quote,
     punctuated::Punctuated,
     spanned::Spanned,
+    token::Paren,
 };
 
 mod keyword {
     syn::custom_keyword!(constructor);
+    syn::custom_keyword!(derive);
     syn::custom_keyword!(error);
     syn::custom_keyword!(getter);
     syn::custom_keyword!(invariant);
     syn::custom_keyword!(transparent);
     syn::custom_keyword!(unsafe_constructor);
+
+    syn::custom_keyword!(CloneBoxed);
+    syn::custom_keyword!(Debug);
+    syn::custom_keyword!(Deref);
+    syn::custom_keyword!(TryFrom);
 }
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -29,10 +38,11 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     let ident = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let member = NewtypeMember::try_from(&input.data)?;
     let NewtypeMember {
         member: newtype_member,
         ty: inner_ty,
-    } = NewtypeMember::try_from(&input.data)?;
+    } = member.clone();
 
     let mut dizzy_args = Vec::new();
     for attr in input.attrs {
@@ -95,7 +105,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         _ => quote! {},
     };
 
-    let impl_unsafe_constructor = match (opts.unsafe_constructor.clone(), opts.error_type) {
+    let impl_unsafe_constructor = match (opts.unsafe_constructor.clone(), opts.error_type.clone()) {
         (
             Some(FnDescriptor {
                 visibility,
@@ -150,13 +160,29 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         quote! {}
     };
 
+    let trait_impls = opts
+        .traits
+        .into_iter()
+        .map(|trait_name| {
+            trait_name.render_with(
+                ident.clone(),
+                &input.generics,
+                &invariant,
+                &member,
+                opts.error_type.as_ref(),
+            )
+        })
+        .collect::<Vec<_>>();
+
     Ok(quote! {
         #impl_constructor
         #impl_unsafe_constructor
         #impl_getter
+        #(#trait_impls)*
     })
 }
 
+#[derive(Clone)]
 struct NewtypeMember {
     member: Member,
     ty: Type,
@@ -206,14 +232,12 @@ impl<'a> TryFrom<&'a Data> for NewtypeMember {
 }
 
 // TODO: add the following:
+// - make dizzy no_std and add an alloc feature flag
 // - mutable safe and unsafe constructors
-// - impl Clone for Box<Self>
-// - impl TryFrom<&Inner>
-// - Deref (and maybe DerefMut?) to inner
-// - other derives via the inner type (e.g. Debug, Display)?
-//   - in particular, build up the infrastructure to add additional trait derives in the future,
-//     since i expect this to be extended in future
 // - corresponding owned types (i.e. *Buf types as in PathBuf)
+// - more derives:
+//   - impl From<&Self> for Box<Self> ("IntoBoxed")
+//   - impl From<&Self> for &Inner    ("Into")
 
 #[derive(Default)]
 struct DstNewtypeOpts {
@@ -221,12 +245,14 @@ struct DstNewtypeOpts {
     invariant: Option<Path>,
     /// The error type `E` of the invariant function if it returns `Result<(), E>`.
     error_type: Option<Type>,
-    /// The visibility and name of the safe constructor to be generated.
+    /// The descriptor of the safe constructor to be generated.
     constructor: Option<FnDescriptor>,
-    /// The visibility and name of the unsafe constructor to be generated.
+    /// The descriptor of the unsafe constructor to be generated.
     unsafe_constructor: Option<FnDescriptor>,
     /// The descriptor of the getter method to be generated.
     getter: Option<FnDescriptor>,
+    /// The trait names to be implemented.
+    traits: Vec<TraitName>,
 }
 
 impl DstNewtypeOpts {
@@ -255,6 +281,9 @@ impl DstNewtypeOpts {
                     eq_token: _,
                     descriptor,
                 } => try_set!(constructor = descriptor, "constructor", token.span),
+                // we allow multiple derive arguments to occur, and just collect all the trait
+                // names into a single vector
+                Arg::Derive { trait_names, .. } => opts.traits.extend(trait_names),
                 Arg::Error {
                     error_token: token,
                     eq_token: _,
@@ -309,6 +338,12 @@ enum Arg {
         eq_token: Token![=],
         descriptor: FnDescriptor,
     },
+    /// An argument of the form `derive(<trait-name> (, <trait-name>)*)`
+    Derive {
+        derive_token: keyword::derive,
+        paren_token: Paren,
+        trait_names: Punctuated<TraitName, Token![,]>,
+    },
     /// An argument of the form `error = <ty>`.
     Error {
         error_token: keyword::error,
@@ -344,6 +379,13 @@ impl Parse for Arg {
                 constructor_token: input.parse()?,
                 eq_token: input.parse()?,
                 descriptor: input.parse()?,
+            })
+        } else if lookahead.peek(keyword::derive) {
+            let content;
+            Ok(Self::Derive {
+                derive_token: input.parse()?,
+                paren_token: parenthesized!(content in input),
+                trait_names: content.parse_terminated(TraitName::parse, Token![,])?,
             })
         } else if lookahead.peek(keyword::error) {
             Ok(Self::Error {
@@ -391,6 +433,139 @@ impl Parse for FnDescriptor {
             ident: input.parse()?,
         })
     }
+}
+
+/// The name of a trait that can be automatically implemented for a newtype.
+#[allow(dead_code)]
+enum TraitName {
+    /// Implements [`Clone`] for `Box<Self>` via `Box<Inner>`.
+    CloneBoxed(keyword::CloneBoxed),
+    /// Implements [`Debug`] for `Self` via `Inner`.
+    Debug(keyword::Debug),
+    /// Implements [`Deref`](std::ops::Deref) for `Self` with `Item = Inner`.
+    Deref(keyword::Deref),
+    /// Implements [`TryFrom<&Inner>`] for `&Self`.
+    TryFrom(keyword::TryFrom),
+}
+
+impl Parse for TraitName {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let lookahead = input.lookahead1();
+
+        if lookahead.peek(keyword::CloneBoxed) {
+            Ok(Self::CloneBoxed(input.parse()?))
+        } else if lookahead.peek(keyword::Debug) {
+            Ok(Self::Debug(input.parse()?))
+        } else if lookahead.peek(keyword::Deref) {
+            Ok(Self::Deref(input.parse()?))
+        } else if lookahead.peek(keyword::TryFrom) {
+            Ok(Self::TryFrom(input.parse()?))
+        } else {
+            Err(lookahead.error())
+        }
+    }
+}
+
+impl TraitName {
+    fn render_with(
+        &self,
+        def_name: Ident,
+        generics: &Generics,
+        invariant: &Path,
+        member: &NewtypeMember,
+        error_ty: Option<&Type>,
+    ) -> TokenStream {
+        let box_path = box_path();
+        let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+        let NewtypeMember {
+            member: newtype_member,
+            ty: inner_ty,
+        } = member;
+
+        match self {
+            // TODO: we may require the user to explicitly pass some trait bounds for this to work
+            // out correctly (e.g. cloning Box<[T]> requires T: Clone)
+            TraitName::CloneBoxed(_) => quote! {
+                impl #impl_generics ::core::clone::Clone for #box_path<#def_name #ty_generics> #where_clause {
+                    #[inline(always)]
+                    fn clone(&self) -> Self {
+                        let cloned = <#box_path<#inner_ty> as ::core::convert::From<&#inner_ty>>::from(&self.#newtype_member);
+
+                        // SAFETY: this is sound because the inner type and newtype have the same
+                        // layout, and the raw pointer obtained from a Box satisfies all the
+                        // preconditions of Box::from_raw
+                        unsafe {
+                            let ptr = #box_path::into_raw(cloned);
+                            #box_path::from_raw(ptr as *mut #def_name #ty_generics)
+                        }
+                    }
+                }
+            },
+            TraitName::Debug(_) => quote! {
+                impl #impl_generics ::core::fmt::Debug for #def_name #ty_generics #where_clause {
+                    #[inline(always)]
+                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::result::Result<(), core::fmt::Error> {
+                        <#inner_ty as ::core::fmt::Debug>::fmt(&self.#newtype_member, f)
+                    }
+                }
+            },
+            TraitName::Deref(_) => quote! {
+                impl #impl_generics ::core::ops::Deref for #def_name #ty_generics #where_clause {
+                    type Target = #inner_ty;
+
+                    #[inline(always)]
+                    fn deref(&self) -> &Self::Target {
+                        &self.#newtype_member
+                    }
+                }
+            },
+            TraitName::TryFrom(_) => {
+                let conversion_error_ty = match error_ty {
+                    Some(ty) => ty,
+                    None => &parse_quote! { () },
+                };
+
+                let try_from_body = match error_ty {
+                    Some(_) => quote! {
+                        match #invariant(value) {
+                            Ok(()) => Ok({
+                                // SAFETY: the invariant holds and this type is a repr(transparent)
+                                // wrapper of the inner type
+                                unsafe { ::core::mem::transmute::<&#inner_ty, Self>(value) }
+                            }),
+                            Err(error) => Err(error),
+                        }
+                    },
+                    None => quote! {
+                        match #invariant(value) {
+                            true => Ok({
+                                // SAFETY: the invariant holds and this type is a repr(transparent)
+                                // wrapper of the inner type
+                                unsafe { ::core::mem::transmute::<&#inner_ty, Self>(value) }
+                            }),
+                            false => Err(()),
+                        }
+                    },
+                };
+
+                quote! {
+                    impl #impl_generics ::core::convert::TryFrom<&#inner_ty> for &#def_name #ty_generics #where_clause {
+                        type Error = #conversion_error_ty;
+
+                        #[inline(always)]
+                        fn try_from(value: &#inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                            #try_from_body
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Returns the path to [`Box`], which may change depending on feature flags.
+fn box_path() -> TokenStream {
+    quote! { ::std::boxed::Box }
 }
 
 /// Returns `true` iff `input` matches `#[repr(transparent)]`
