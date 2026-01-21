@@ -6,6 +6,7 @@ use dizzy::DstNewtype;
 #[dizzy(constructor = pub new)]
 #[dizzy(unsafe_constructor = pub new_unchecked)]
 #[dizzy(getter = const get)]
+#[dizzy(derive(Debug, Deref, TryFrom))]
 pub struct AsciiStr(str);
 
 #[test]
@@ -49,4 +50,30 @@ fn getter() {
         let ascii_str = AsciiStr::new(input).unwrap();
         assert_eq!(ascii_str.get(), input);
     }
+}
+
+#[test]
+fn debug_impl() {
+    // check that the Debug impl just forwards to the Debug impl on str
+
+    let s = AsciiStr::new("").unwrap();
+    assert_eq!(format!("{s:?}"), "\"\"");
+
+    let s = AsciiStr::new("foo").unwrap();
+    assert_eq!(format!("{s:?}"), "\"foo\"");
+}
+
+#[test]
+fn deref_impl() {
+    let s = AsciiStr::new("hello, world!").unwrap();
+    assert!(!s.is_empty());
+    assert_eq!(s.len(), 13);
+    assert!(s.is_ascii());
+}
+
+#[test]
+fn try_from_impl() {
+    assert!(<&AsciiStr>::try_from("").is_ok());
+    assert!(<&AsciiStr>::try_from("lorem ipsum").is_ok());
+    assert!(<&AsciiStr>::try_from("ω").is_err_and(|()| true));
 }
