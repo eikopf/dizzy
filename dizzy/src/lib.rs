@@ -6,7 +6,7 @@ extern crate alloc;
 
 pub use dizzy_macros::DstNewtype;
 
-/// A facade module for reexporting items from [`std`] and [`alloc`].
+/// A facade module for reexporting items from `std` and `alloc`.
 #[doc(hidden)]
 pub mod lib {
     mod core {
