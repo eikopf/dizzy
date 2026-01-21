@@ -1,5 +1,6 @@
 [package]
 name = "dizzy-macros"
+description = "Proc macros for the dizzy crate"
 edition = "2024"
 license.workspace = true
 version.workspace = true
