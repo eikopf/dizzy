@@ -5,5 +5,9 @@ edition = "2024"
 license.workspace = true
 version.workspace = true
 
+[features]
+alloc = []
+std = ["alloc"]
+
 [dependencies]
 dizzy-macros = { version = "=0.1.0", path = "../dizzy-macros" }
