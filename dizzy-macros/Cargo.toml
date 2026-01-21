@@ -1,6 +1,7 @@
 [package]
 name = "dizzy-macros"
 edition = "2024"
+license.workspace = true
 version.workspace = true
 
 [lib]

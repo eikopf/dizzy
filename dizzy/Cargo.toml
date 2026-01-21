@@ -2,6 +2,7 @@
 name = "dizzy"
 description = "Macros for safely interacting with DST newtypes"
 edition = "2024"
+license.workspace = true
 version.workspace = true
 
 [dependencies]
