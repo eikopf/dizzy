@@ -36,6 +36,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         ));
     }
 
+    let lib = lib_path();
     let ident = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let member = NewtypeMember::try_from(&input.data)?;
@@ -69,13 +70,13 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             Some(error_ty),
         ) => quote! {
             impl #impl_generics #ident #ty_generics #where_clause {
-                #visibility #constness fn #name (input: &#inner_ty) -> Result<&Self, #error_ty> {
+                #visibility #constness fn #name (input: &#inner_ty) -> #lib::Result<&Self, #error_ty> {
                     match #invariant (input) {
-                        Err(error) => Err(error),
-                        Ok(()) => Ok({
+                        #lib::Err(error) => #lib::Err(error),
+                        #lib::Ok(()) => #lib::Ok({
                             // SAFETY: we have enforced repr(transparent) for Self, so this
                             // transmute must be sound.
-                            unsafe { core::mem::transmute::<&#inner_ty, &Self>(input) }
+                            unsafe { #lib::mem::transmute::<&#inner_ty, &Self>(input) }
                         }),
                     }
                 }
@@ -90,13 +91,13 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             None,
         ) => quote! {
             impl #impl_generics #ident #ty_generics #where_clause {
-                #visibility #constness fn #name (input: &#inner_ty) -> Option<&Self> {
+                #visibility #constness fn #name (input: &#inner_ty) -> #lib::Option<&Self> {
                     match #invariant (input) {
-                        false => None,
-                        true => Some({
+                        false => #lib::None,
+                        true => #lib::Some({
                             // SAFETY: we have enforced repr(transparent) for Self, so this
                             // transmute must be sound.
-                            unsafe { core::mem::transmute::<&#inner_ty, &Self>(input) }
+                            unsafe { #lib::mem::transmute::<&#inner_ty, &Self>(input) }
                         }),
                     }
                 }
@@ -119,7 +120,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     debug_assert!(#invariant(input).is_ok());
                     // SAFETY: we have enforced repr(transparent) for Self, so this transmute must
                     // be sound.
-                    unsafe { core::mem::transmute::<&#inner_ty, &Self>(input) }
+                    unsafe { #lib::mem::transmute::<&#inner_ty, &Self>(input) }
                 }
             }
         },
@@ -136,7 +137,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     debug_assert!(#invariant(input));
                     // SAFETY: we have enforced repr(transparent) for Self, so this transmute must
                     // be sound.
-                    unsafe { core::mem::transmute::<&#inner_ty, &Self>(input) }
+                    unsafe { #lib::mem::transmute::<&#inner_ty, &Self>(input) }
                 }
             }
         },
@@ -475,7 +476,7 @@ impl TraitName {
         member: &NewtypeMember,
         error_ty: Option<&Type>,
     ) -> TokenStream {
-        let box_path = box_path();
+        let lib = lib_path();
         let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
         let NewtypeMember {
             member: newtype_member,
@@ -486,31 +487,31 @@ impl TraitName {
             // TODO: we may require the user to explicitly pass some trait bounds for this to work
             // out correctly (e.g. cloning Box<[T]> requires T: Clone)
             TraitName::CloneBoxed(_) => quote! {
-                impl #impl_generics ::core::clone::Clone for #box_path<#def_name #ty_generics> #where_clause {
+                impl #impl_generics #lib::clone::Clone for #lib::Box<#def_name #ty_generics> #where_clause {
                     #[inline(always)]
                     fn clone(&self) -> Self {
-                        let cloned = <#box_path<#inner_ty> as ::core::convert::From<&#inner_ty>>::from(&self.#newtype_member);
+                        let cloned = <#lib::Box<#inner_ty> as #lib::convert::From<&#inner_ty>>::from(&self.#newtype_member);
 
                         // SAFETY: this is sound because the inner type and newtype have the same
                         // layout, and the raw pointer obtained from a Box satisfies all the
                         // preconditions of Box::from_raw
                         unsafe {
-                            let ptr = #box_path::into_raw(cloned);
-                            #box_path::from_raw(ptr as *mut #def_name #ty_generics)
+                            let ptr = #lib::Box::into_raw(cloned);
+                            #lib::Box::from_raw(ptr as *mut #def_name #ty_generics)
                         }
                     }
                 }
             },
             TraitName::Debug(_) => quote! {
-                impl #impl_generics ::core::fmt::Debug for #def_name #ty_generics #where_clause {
+                impl #impl_generics #lib::fmt::Debug for #def_name #ty_generics #where_clause {
                     #[inline(always)]
-                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::result::Result<(), core::fmt::Error> {
-                        <#inner_ty as ::core::fmt::Debug>::fmt(&self.#newtype_member, f)
+                    fn fmt(&self, f: &mut #lib::fmt::Formatter<'_>) -> #lib::Result<(), #lib::fmt::Error> {
+                        <#inner_ty as #lib::fmt::Debug>::fmt(&self.#newtype_member, f)
                     }
                 }
             },
             TraitName::Deref(_) => quote! {
-                impl #impl_generics ::core::ops::Deref for #def_name #ty_generics #where_clause {
+                impl #impl_generics #lib::ops::Deref for #def_name #ty_generics #where_clause {
                     type Target = #inner_ty;
 
                     #[inline(always)]
@@ -528,32 +529,32 @@ impl TraitName {
                 let try_from_body = match error_ty {
                     Some(_) => quote! {
                         match #invariant(value) {
-                            Ok(()) => Ok({
+                            #lib::Ok(()) => #lib::Ok({
                                 // SAFETY: the invariant holds and this type is a repr(transparent)
                                 // wrapper of the inner type
-                                unsafe { ::core::mem::transmute::<&#inner_ty, Self>(value) }
+                                unsafe { #lib::mem::transmute::<&#inner_ty, Self>(value) }
                             }),
-                            Err(error) => Err(error),
+                            #lib::Err(error) => #lib::Err(error),
                         }
                     },
                     None => quote! {
                         match #invariant(value) {
-                            true => Ok({
+                            true => #lib::Ok({
                                 // SAFETY: the invariant holds and this type is a repr(transparent)
                                 // wrapper of the inner type
-                                unsafe { ::core::mem::transmute::<&#inner_ty, Self>(value) }
+                                unsafe { #lib::mem::transmute::<&#inner_ty, Self>(value) }
                             }),
-                            false => Err(()),
+                            false => #lib::Err(()),
                         }
                     },
                 };
 
                 quote! {
-                    impl #impl_generics ::core::convert::TryFrom<&#inner_ty> for &#def_name #ty_generics #where_clause {
+                    impl #impl_generics #lib::convert::TryFrom<&#inner_ty> for &#def_name #ty_generics #where_clause {
                         type Error = #conversion_error_ty;
 
                         #[inline(always)]
-                        fn try_from(value: &#inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                        fn try_from(value: &#inner_ty) -> #lib::Result<Self, Self::Error> {
                             #try_from_body
                         }
                     }
@@ -563,9 +564,9 @@ impl TraitName {
     }
 }
 
-/// Returns the path to [`Box`], which may change depending on feature flags.
-fn box_path() -> TokenStream {
-    quote! { ::std::boxed::Box }
+/// Returns the path to the `lib` facade module.
+fn lib_path() -> Path {
+    parse_quote! { ::dizzy::lib }
 }
 
 /// Returns `true` iff `input` matches `#[repr(transparent)]`
