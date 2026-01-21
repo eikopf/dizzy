@@ -9,6 +9,7 @@ const fn slice1_invariant<T>(input: &[T]) -> bool {
 #[repr(transparent)]
 #[dizzy(invariant = slice1_invariant, constructor = pub const new)]
 #[dizzy(getter = pub const get)]
+#[dizzy(derive(CloneBoxed), clone_bounds = T: Clone)]
 struct Slice1<T> {
     __zst_garbage: (),
     inner: [T],

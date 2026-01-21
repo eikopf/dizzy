@@ -2,7 +2,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
     Attribute, Data, DeriveInput, Error, Generics, Ident, Index, Member, Path, Token, Type,
-    Visibility, parenthesized,
+    Visibility, WhereClause, WherePredicate, parenthesized,
     parse::{Parse, ParseStream},
     parse_quote,
     punctuated::Punctuated,
@@ -11,6 +11,7 @@ use syn::{
 };
 
 mod keyword {
+    syn::custom_keyword!(clone_bounds);
     syn::custom_keyword!(constructor);
     syn::custom_keyword!(derive);
     syn::custom_keyword!(error);
@@ -171,6 +172,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 &invariant,
                 &member,
                 opts.error_type.as_ref(),
+                opts.clone_bounds.as_ref(),
             )
         })
         .collect::<Vec<_>>();
@@ -253,6 +255,8 @@ struct DstNewtypeOpts {
     getter: Option<FnDescriptor>,
     /// The trait names to be implemented.
     traits: Vec<TraitName>,
+    /// The trait bounds used when implementing `Clone` for `Box<Self>`.
+    clone_bounds: Option<Punctuated<WherePredicate, Token![,]>>,
 }
 
 impl DstNewtypeOpts {
@@ -276,6 +280,11 @@ impl DstNewtypeOpts {
 
         for arg in args {
             match arg {
+                Arg::CloneBounds {
+                    clone_bounds_token: token,
+                    eq_token: _,
+                    bounds,
+                } => try_set!(clone_bounds = bounds, "clone_bounds", token.span),
                 Arg::Constructor {
                     constructor_token: token,
                     eq_token: _,
@@ -332,6 +341,12 @@ impl DstNewtypeOpts {
 /// The `dizzy` attribute arguments on a type deriving `DstNewtype`.
 #[allow(dead_code)]
 enum Arg {
+    /// An argument of the form `clone_bounds = <where-predicate> (, <where-predicate>)*`
+    CloneBounds {
+        clone_bounds_token: keyword::clone_bounds,
+        eq_token: Token![=],
+        bounds: Punctuated<WherePredicate, Token![,]>,
+    },
     /// An argument of the form `constructor = <descriptor>`.
     Constructor {
         constructor_token: keyword::constructor,
@@ -374,7 +389,13 @@ impl Parse for Arg {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let lookahead = input.lookahead1();
 
-        if lookahead.peek(keyword::constructor) {
+        if lookahead.peek(keyword::clone_bounds) {
+            Ok(Self::CloneBounds {
+                clone_bounds_token: input.parse()?,
+                eq_token: input.parse()?,
+                bounds: Punctuated::parse_separated_nonempty(input)?,
+            })
+        } else if lookahead.peek(keyword::constructor) {
             Ok(Self::Constructor {
                 constructor_token: input.parse()?,
                 eq_token: input.parse()?,
@@ -474,6 +495,7 @@ impl TraitName {
         invariant: &Path,
         member: &NewtypeMember,
         error_ty: Option<&Type>,
+        clone_bounds: Option<&Punctuated<WherePredicate, Token![,]>>,
     ) -> TokenStream {
         let lib = lib_path();
         let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
@@ -483,24 +505,39 @@ impl TraitName {
         } = member;
 
         match self {
-            // TODO: we may require the user to explicitly pass some trait bounds for this to work
-            // out correctly (e.g. cloning Box<[T]> requires T: Clone)
-            TraitName::CloneBoxed(_) => quote! {
-                impl #impl_generics #lib::clone::Clone for #lib::Box<#def_name #ty_generics> #where_clause {
-                    #[inline(always)]
-                    fn clone(&self) -> Self {
-                        let cloned = <#lib::Box<#inner_ty> as #lib::convert::From<&#inner_ty>>::from(&self.#newtype_member);
+            TraitName::CloneBoxed(_) => {
+                // construct where clause from existing where clause and additional bounds
+                let where_clause = match (where_clause, clone_bounds) {
+                    (Some(clause), Some(bounds)) => {
+                        let mut clause = clause.clone();
+                        clause.predicates.extend(bounds.clone());
+                        Some(clause)
+                    }
+                    (None, Some(predicates)) => Some(WhereClause {
+                        where_token: parse_quote!(where),
+                        predicates: predicates.clone(),
+                    }),
+                    (Some(clause), None) => Some(clause.clone()),
+                    (None, None) => None,
+                };
 
-                        // SAFETY: this is sound because the inner type and newtype have the same
-                        // layout, and the raw pointer obtained from a Box satisfies all the
-                        // preconditions of Box::from_raw
-                        unsafe {
-                            let ptr = #lib::Box::into_raw(cloned);
-                            #lib::Box::from_raw(ptr as *mut #def_name #ty_generics)
+                quote! {
+                    impl #impl_generics #lib::clone::Clone for #lib::Box<#def_name #ty_generics> #where_clause {
+                        #[inline(always)]
+                        fn clone(&self) -> Self {
+                            let cloned = <#lib::Box<#inner_ty> as #lib::convert::From<&#inner_ty>>::from(&self.#newtype_member);
+
+                            // SAFETY: this is sound because the inner type and newtype have the same
+                            // layout, and the raw pointer obtained from a Box satisfies all the
+                            // preconditions of Box::from_raw
+                            unsafe {
+                                let ptr = #lib::Box::into_raw(cloned);
+                                #lib::Box::from_raw(ptr as *mut #def_name #ty_generics)
+                            }
                         }
                     }
                 }
-            },
+            }
             TraitName::Debug(_) => quote! {
                 impl #impl_generics #lib::fmt::Debug for #def_name #ty_generics #where_clause {
                     #[inline(always)]
