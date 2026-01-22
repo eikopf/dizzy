@@ -321,6 +321,9 @@ impl<'a> TryFrom<&'a Data> for NewtypeMember {
 }
 
 // TODO: add the following:
+// - cull trait bounds if they aren't necessary? e.g. if the inner type is str, additional bounds
+//   for the derives are unnecessary. maybe do a check to see if the inner type has any generic
+//   parameters, and if not then skip codegen for the necessary bounds?
 // - corresponding owned types (i.e. *Buf types as in PathBuf)
 // - more derives:
 //   - impl TryFrom<&mut Inner> for &mut Self ("TryFromMut")
@@ -576,7 +579,7 @@ enum TraitName {
     Deref(keyword::Deref),
     /// Implements [`From<&Self>`] for `Inner`.
     Into(keyword::Into),
-    /// Implements [`From<&Self>`] for `Box<Self>`.
+    /// Implements [`From<&Self>`] and [`From<&mut Self>`] for `Box<Self>`.
     IntoBoxed(keyword::IntoBoxed),
     /// Implements [`TryFrom<&Inner>`] for `&Self`.
     TryFrom(keyword::TryFrom),
@@ -696,6 +699,14 @@ impl TraitName {
                                 let ptr = #lib::Box::into_raw(cloned);
                                 #lib::Box::from_raw(ptr as *mut #def_name #ty_generics)
                             }
+                        }
+                    }
+
+                    impl #impl_generics #lib::convert::From<&mut #def_name #ty_generics> for #lib::Box<#def_name #ty_generics> #where_clause {
+                        #[inline(always)]
+                        fn from(value: &mut #def_name #ty_generics) -> Self {
+                            let shared_ref: &#def_name #ty_generics = value;
+                            Self::from(shared_ref)
                         }
                     }
                 }
