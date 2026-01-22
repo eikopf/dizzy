@@ -25,6 +25,8 @@ mod keyword {
     syn::custom_keyword!(CloneBoxed);
     syn::custom_keyword!(Debug);
     syn::custom_keyword!(Deref);
+    syn::custom_keyword!(Into);
+    syn::custom_keyword!(IntoBoxed);
     syn::custom_keyword!(TryFrom);
 }
 
@@ -322,9 +324,8 @@ impl<'a> TryFrom<&'a Data> for NewtypeMember {
 
 // TODO: add the following:
 // - corresponding owned types (i.e. *Buf types as in PathBuf)
+// - a generalised mechanism for adding bounds to derived traits
 // - more derives:
-//   - impl From<&Self> for Box<Self>        ("IntoBoxed")
-//   - impl From<&Self> for &Inner           ("Into")
 //   - impl AsRef<Inner> for Self            ("AsRef")
 //   - impl ToOwned<Item = SelfBuf> for Self ("ToOwned")
 
@@ -594,6 +595,10 @@ enum TraitName {
     Debug(keyword::Debug),
     /// Implements [`Deref`](std::ops::Deref) for `Self` with `Item = Inner`.
     Deref(keyword::Deref),
+    /// Implements [`From<&Self>`] for `Inner`.
+    Into(keyword::Into),
+    /// Implements [`From<&Self>`] for `Box<Self>`.
+    IntoBoxed(keyword::IntoBoxed),
     /// Implements [`TryFrom<&Inner>`] for `&Self`.
     TryFrom(keyword::TryFrom),
 }
@@ -608,6 +613,10 @@ impl Parse for TraitName {
             Ok(Self::Debug(input.parse()?))
         } else if lookahead.peek(keyword::Deref) {
             Ok(Self::Deref(input.parse()?))
+        } else if lookahead.peek(keyword::Into) {
+            Ok(Self::Into(input.parse()?))
+        } else if lookahead.peek(keyword::IntoBoxed) {
+            Ok(Self::IntoBoxed(input.parse()?))
         } else if lookahead.peek(keyword::TryFrom) {
             Ok(Self::TryFrom(input.parse()?))
         } else {
@@ -633,25 +642,25 @@ impl TraitName {
             ty: inner_ty,
         } = member;
 
+        // construct where clause from existing where clause and additional bounds
+        let where_clause_with_clone_bounds = match (where_clause, clone_bounds) {
+            (Some(clause), Some(bounds)) => {
+                let mut clause = clause.clone();
+                clause.predicates.extend(bounds.clone());
+                Some(clause)
+            }
+            (None, Some(predicates)) => Some(WhereClause {
+                where_token: parse_quote!(where),
+                predicates: predicates.clone(),
+            }),
+            (Some(clause), None) => Some(clause.clone()),
+            (None, None) => None,
+        };
+
         match self {
             TraitName::CloneBoxed(_) => {
-                // construct where clause from existing where clause and additional bounds
-                let where_clause = match (where_clause, clone_bounds) {
-                    (Some(clause), Some(bounds)) => {
-                        let mut clause = clause.clone();
-                        clause.predicates.extend(bounds.clone());
-                        Some(clause)
-                    }
-                    (None, Some(predicates)) => Some(WhereClause {
-                        where_token: parse_quote!(where),
-                        predicates: predicates.clone(),
-                    }),
-                    (Some(clause), None) => Some(clause.clone()),
-                    (None, None) => None,
-                };
-
                 quote! {
-                    impl #impl_generics #lib::clone::Clone for #lib::Box<#def_name #ty_generics> #where_clause {
+                    impl #impl_generics #lib::clone::Clone for #lib::Box<#def_name #ty_generics> #where_clause_with_clone_bounds {
                         #[inline(always)]
                         fn clone(&self) -> Self {
                             let cloned = <#lib::Box<#inner_ty> as #lib::convert::From<&#inner_ty>>::from(&self.#newtype_member);
@@ -682,6 +691,31 @@ impl TraitName {
                     #[inline(always)]
                     fn deref(&self) -> &Self::Target {
                         &self.#newtype_member
+                    }
+                }
+            },
+            TraitName::Into(_) => quote! {
+                impl #impl_generics #lib::convert::From<&#def_name #ty_generics> for &#inner_ty #where_clause {
+                    #[inline(always)]
+                    fn from(value: &#def_name #ty_generics) -> Self {
+                        &self.#newtype_member
+                    }
+                }
+            },
+            TraitName::IntoBoxed(_) => quote! {
+                impl #impl_generics #lib::convert::From<&#def_name #ty_generics> for #lib::Box<#def_name #ty_generics>
+                    #where_clause_with_clone_bounds {
+                    #[inline(always)]
+                    fn from(value: &#def_name #ty_generics) -> Self {
+                        let cloned = <#lib::Box::<#inner_ty> as #lib::convert::From<&#inner_ty>>::from(&value.#newtype_member);
+
+                        // SAFETY: this is sound because the inner type and newtype have the same
+                        // layout, and the raw pointer obtained from a Box satisfies all the
+                        // preconditions of Box::from_raw
+                        unsafe {
+                            let ptr = #lib::Box::into_raw(cloned);
+                            #lib::Box::from_raw(ptr as *mut #def_name #ty_generics)
+                        }
                     }
                 }
             },
