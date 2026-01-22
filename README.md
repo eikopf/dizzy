@@ -59,17 +59,23 @@ If the invariant function returns `Result<(), E>`, then the attribute `error = <
 
 The invariant function is considered *successful* if it returns either `true` or `Ok(())`, and *unsuccessful* if it returns either `false` or `Err(_)`. By definition, the subtype represents exactly the set of values of the inner type for which the invariant is successful.
 
-### `constructor`
+### `constructor` and `constructor_mut`
 The `constructor` attribute may be set to a [function descriptor](#function-descriptor), in which case a single corresponding method is generated with the following signature:
 - `(&Inner) -> Result<&Self, E>` if the `error` attribute is defined as `E`.
 - `(&Inner) -> Option<&Self>` otherwise.
 
 This method will call the [invariant](#invariant-and-error) function on the input and successfully return `Some(&Self)` or `Ok(&Self)` if and only if the invariant succeeds. If the invariant returns some `Err(_)`, that value is immediately returned.
 
-### `unsafe_constructor`
+The `constructor_mut` attribute has the same syntax as `constructor`, with the only difference being that the generated method will have the following signature:
+- `(&mut Inner) -> Result<&mut Self, E>` if the `error` attribute is defined as `E`.
+- `(&mut Inner) -> Option<&mut Self>` otherwise.
+
+### `unsafe_constructor` and `unsafe_constructor_mut`
 The `unsafe_constructor` attribute may be set to a [function descriptor](#function-descriptor), in which case a single corresponding method is generated with the signature `(&Inner) -> &Self`. This method will be unsafe, with the precondition that the invariant function **must** hold for all inputs to the method.
 
 This method will immediately convert from `&Inner` to `&Self` without necessarily checking that the invariant holds, although the invariant function may still be invoked for some optimization levels and feature flags.
+
+The `unsafe_constructor_mut` has the same syntax as `unsafe_constructor`, with the only difference being that the generated method will have the signature `(&mut Inner) -> &mut Self`.
 
 ### `getter`
 The `getter` attribute may be set to a [function descriptor](#function-descriptor), in which case a single corresponding method is generated with the signature `(&Self) -> &Inner`. This method simply returns a reference to the underlying value of the inner type.
