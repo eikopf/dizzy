@@ -5,13 +5,13 @@ const fn slice1_invariant<T>(input: &[T]) -> bool {
 }
 
 /// A non-empty slice.
-#[derive(Debug, PartialEq, DstNewtype)]
+#[derive(PartialEq, DstNewtype)]
 #[repr(transparent)]
 #[dizzy(invariant = slice1_invariant, constructor = pub const new)]
 #[dizzy(constructor_mut = pub const new_mut)]
 #[dizzy(unsafe_constructor_mut = pub const new_mut_unchecked)]
 #[dizzy(getter = pub const get)]
-#[dizzy(derive(CloneBoxed, IntoBoxed), clone_bounds = T: Clone)]
+#[dizzy(derive(Debug, CloneBoxed, IntoBoxed))]
 struct Slice1<T> {
     __zst_garbage: (),
     inner: [T],
