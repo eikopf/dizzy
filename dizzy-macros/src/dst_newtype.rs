@@ -13,12 +13,14 @@ use syn::{
 mod keyword {
     syn::custom_keyword!(clone_bounds);
     syn::custom_keyword!(constructor);
+    syn::custom_keyword!(constructor_mut);
     syn::custom_keyword!(derive);
     syn::custom_keyword!(error);
     syn::custom_keyword!(getter);
     syn::custom_keyword!(invariant);
     syn::custom_keyword!(transparent);
     syn::custom_keyword!(unsafe_constructor);
+    syn::custom_keyword!(unsafe_constructor_mut);
 
     syn::custom_keyword!(CloneBoxed);
     syn::custom_keyword!(Debug);
@@ -27,9 +29,6 @@ mod keyword {
 }
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
-    // if the input doesn't have the repr(transparent) attribute, insert it. this is necessary
-    // because we otherwise have no guarantee that transmuting from the inner type to the newtype
-    // is sound
     if !input.attrs.iter().any(attr_is_repr_transparent) {
         return Err(Error::new(
             input.span(),
@@ -107,6 +106,52 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         _ => quote! {},
     };
 
+    let impl_constructor_mut = match (opts.constructor_mut.clone(), opts.error_type.clone()) {
+        (
+            Some(FnDescriptor {
+                visibility,
+                constness,
+                ident: name,
+            }),
+            Some(error_ty),
+        ) => quote! {
+            impl #impl_generics #ident #ty_generics #where_clause {
+                #visibility #constness fn #name (input: &mut #inner_ty) -> #lib::Result<&mut Self, #error_ty> {
+                    match #invariant (input) {
+                        #lib::Err(error) => #lib::Err(error),
+                        #lib::Ok(()) => #lib::Ok({
+                            // SAFETY: we have enforced repr(transparent) for Self, so this
+                            // transmute must be sound.
+                            unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut Self>(input) }
+                        }),
+                    }
+                }
+            }
+        },
+        (
+            Some(FnDescriptor {
+                visibility,
+                constness,
+                ident: name,
+            }),
+            None,
+        ) => quote! {
+            impl #impl_generics #ident #ty_generics #where_clause {
+                #visibility #constness fn #name (input: &mut #inner_ty) -> #lib::Option<&mut Self> {
+                    match #invariant (input) {
+                        false => #lib::None,
+                        true => #lib::Some({
+                            // SAFETY: we have enforced repr(transparent) for Self, so this
+                            // transmute must be sound.
+                            unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut Self>(input) }
+                        }),
+                    }
+                }
+            }
+        },
+        _ => quote! {},
+    };
+
     let impl_unsafe_constructor = match (opts.unsafe_constructor.clone(), opts.error_type.clone()) {
         (
             Some(FnDescriptor {
@@ -145,6 +190,45 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         _ => quote! {},
     };
 
+    let impl_unsafe_constructor_mut =
+        match (opts.unsafe_constructor_mut.clone(), opts.error_type.clone()) {
+            (
+                Some(FnDescriptor {
+                    visibility,
+                    constness,
+                    ident: name,
+                }),
+                Some(_),
+            ) => quote! {
+                impl #impl_generics #ident #ty_generics #where_clause {
+                    #visibility #constness unsafe fn #name (input: &mut #inner_ty) -> &mut Self {
+                        debug_assert!(#invariant(input).is_ok());
+                        // SAFETY: we have enforced repr(transparent) for Self, so this transmute must
+                        // be sound.
+                        unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut Self>(input) }
+                    }
+                }
+            },
+            (
+                Some(FnDescriptor {
+                    visibility,
+                    constness,
+                    ident: name,
+                }),
+                None,
+            ) => quote! {
+                impl #impl_generics #ident #ty_generics #where_clause {
+                    #visibility #constness unsafe fn #name (input: &mut #inner_ty) -> &mut Self {
+                        debug_assert!(#invariant(input));
+                        // SAFETY: we have enforced repr(transparent) for Self, so this transmute must
+                        // be sound.
+                        unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut Self>(input) }
+                    }
+                }
+            },
+            _ => quote! {},
+        };
+
     let impl_getter = if let Some(FnDescriptor {
         visibility,
         constness,
@@ -179,7 +263,9 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     Ok(quote! {
         #impl_constructor
+        #impl_constructor_mut
         #impl_unsafe_constructor
+        #impl_unsafe_constructor_mut
         #impl_getter
         #(#trait_impls)*
     })
@@ -235,11 +321,12 @@ impl<'a> TryFrom<&'a Data> for NewtypeMember {
 }
 
 // TODO: add the following:
-// - mutable safe and unsafe constructors
 // - corresponding owned types (i.e. *Buf types as in PathBuf)
 // - more derives:
-//   - impl From<&Self> for Box<Self> ("IntoBoxed")
-//   - impl From<&Self> for &Inner    ("Into")
+//   - impl From<&Self> for Box<Self>        ("IntoBoxed")
+//   - impl From<&Self> for &Inner           ("Into")
+//   - impl AsRef<Inner> for Self            ("AsRef")
+//   - impl ToOwned<Item = SelfBuf> for Self ("ToOwned")
 
 #[derive(Default)]
 struct DstNewtypeOpts {
@@ -249,8 +336,12 @@ struct DstNewtypeOpts {
     error_type: Option<Type>,
     /// The descriptor of the safe constructor to be generated.
     constructor: Option<FnDescriptor>,
+    /// The descriptor of the safe mutable constructor to be generated.
+    constructor_mut: Option<FnDescriptor>,
     /// The descriptor of the unsafe constructor to be generated.
     unsafe_constructor: Option<FnDescriptor>,
+    /// The descriptor of the unsafe mutable constructor to be generated.
+    unsafe_constructor_mut: Option<FnDescriptor>,
     /// The descriptor of the getter method to be generated.
     getter: Option<FnDescriptor>,
     /// The trait names to be implemented.
@@ -290,6 +381,11 @@ impl DstNewtypeOpts {
                     eq_token: _,
                     descriptor,
                 } => try_set!(constructor = descriptor, "constructor", token.span),
+                Arg::ConstructorMut {
+                    constructor_mut_token: token,
+                    eq_token: _,
+                    descriptor,
+                } => try_set!(constructor_mut = descriptor, "constructor_mut", token.span),
                 // we allow multiple derive arguments to occur, and just collect all the trait
                 // names into a single vector
                 Arg::Derive { trait_names, .. } => opts.traits.extend(trait_names),
@@ -319,6 +415,15 @@ impl DstNewtypeOpts {
                         token.span
                     )
                 }
+                Arg::UnsafeConstructorMut {
+                    unsafe_constructor_mut_token: token,
+                    eq_token: _,
+                    descriptor,
+                } => try_set!(
+                    unsafe_constructor_mut = descriptor,
+                    "unsafe_constructor_mut",
+                    token.span
+                ),
             }
         }
 
@@ -353,6 +458,12 @@ enum Arg {
         eq_token: Token![=],
         descriptor: FnDescriptor,
     },
+    /// An argument of the form `constructor_mut = <descriptor>`.
+    ConstructorMut {
+        constructor_mut_token: keyword::constructor_mut,
+        eq_token: Token![=],
+        descriptor: FnDescriptor,
+    },
     /// An argument of the form `derive(<trait-name> (, <trait-name>)*)`
     Derive {
         derive_token: keyword::derive,
@@ -383,6 +494,12 @@ enum Arg {
         eq_token: Token![=],
         descriptor: FnDescriptor,
     },
+    /// An argument of the form `unsafe_constructor_mut = <descriptor>`.
+    UnsafeConstructorMut {
+        unsafe_constructor_mut_token: keyword::unsafe_constructor_mut,
+        eq_token: Token![=],
+        descriptor: FnDescriptor,
+    },
 }
 
 impl Parse for Arg {
@@ -398,6 +515,12 @@ impl Parse for Arg {
         } else if lookahead.peek(keyword::constructor) {
             Ok(Self::Constructor {
                 constructor_token: input.parse()?,
+                eq_token: input.parse()?,
+                descriptor: input.parse()?,
+            })
+        } else if lookahead.peek(keyword::constructor_mut) {
+            Ok(Self::ConstructorMut {
+                constructor_mut_token: input.parse()?,
                 eq_token: input.parse()?,
                 descriptor: input.parse()?,
             })
@@ -429,6 +552,12 @@ impl Parse for Arg {
         } else if lookahead.peek(keyword::unsafe_constructor) {
             Ok(Self::UnsafeConstructor {
                 unsafe_constructor_token: input.parse()?,
+                eq_token: input.parse()?,
+                descriptor: input.parse()?,
+            })
+        } else if lookahead.peek(keyword::unsafe_constructor_mut) {
+            Ok(Self::UnsafeConstructorMut {
+                unsafe_constructor_mut_token: input.parse()?,
                 eq_token: input.parse()?,
                 descriptor: input.parse()?,
             })
