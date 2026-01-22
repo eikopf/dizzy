@@ -17,6 +17,7 @@ mod keyword {
     syn::custom_keyword!(error);
     syn::custom_keyword!(getter);
     syn::custom_keyword!(invariant);
+    syn::custom_keyword!(owned);
     syn::custom_keyword!(transparent);
     syn::custom_keyword!(unsafe_constructor);
     syn::custom_keyword!(unsafe_constructor_mut);
@@ -39,6 +40,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     let lib = lib_path();
     let ident = &input.ident;
+    let generics = &input.generics;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let member = NewtypeMember::try_from(&input.data)?;
     let NewtypeMember {
@@ -60,6 +62,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let invariant = opts
         .invariant
         .ok_or_else(|| Error::new(ident.span(), "missing dizzy `invariant` attribute"))?;
+
+    // CONSTRUCTORS
 
     let impl_constructor = match (opts.constructor.clone(), opts.error_type.clone()) {
         (
@@ -230,6 +234,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             _ => quote! {},
         };
 
+    // GETTER
+
     let impl_getter = if let Some(FnDescriptor {
         visibility,
         constness,
@@ -247,6 +253,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         quote! {}
     };
 
+    // TRAIT IMPLS
+
     let trait_impls = opts
         .traits
         .into_iter()
@@ -261,6 +269,72 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         })
         .collect::<Vec<_>>();
 
+    // OWNED TYPE
+    let owned_type = match opts.owned.clone() {
+        Some(NewtypeDescriptor {
+            visibility,
+            ident: name,
+            paren_token: _,
+            inner: owned_inner_ty,
+        }) => {
+            let owned_newtype_member: Ident = parse_quote! { __dizzy_owned_inner };
+            let doc_string = format!("An owned [`{}`]", ident);
+
+            let where_clause_to_owned = concat_predicate(
+                where_clause.cloned(),
+                parse_quote! { #inner_ty: #lib::borrow::ToOwned<Owned = #owned_inner_ty> },
+            );
+
+            // TODO: implement traits:
+            // - Deref<Target = Newtype> for Owned
+            // - DerefMut<Target = Newtype> for Owned
+            // - From<&Owned> for &Newtype
+            // - From<&mut Owned> for &mut Newtype
+            // - From<&Newtype> for Owned
+            // - From<&mut Newtype> for Owned
+            // - AsRef<Newtype> for Owned
+
+            quote! {
+                #[doc = #doc_string]
+                #visibility struct #name #generics {
+                    #owned_newtype_member : #owned_inner_ty
+                }
+
+                impl #impl_generics #lib::ops::Deref for #name #ty_generics #where_clause {
+                    type Target = #ident #ty_generics;
+
+                    #[inline(always)]
+                    fn deref(&self) -> &Self::Target {
+                        todo!()
+                    }
+                }
+
+                impl #impl_generics #lib::borrow::Borrow<#ident #ty_generics> for #name #ty_generics #where_clause {
+                    #[inline(always)]
+                    fn borrow(&self) -> &#ident #ty_generics {
+                        let borrowed = <#owned_inner_ty as #lib::borrow::Borrow<#inner_ty>>::borrow(&self.#owned_newtype_member);
+                        // SAFETY: this is a transmute from &Inner to &Self, which be sound given
+                        // the enforced #[repr(transparent)] attribute on DST newtypes
+                        unsafe { #lib::mem::transmute::<&#inner_ty, &#ident #ty_generics>(borrowed) }
+                    }
+                }
+
+                impl #impl_generics #lib::borrow::ToOwned for #ident #ty_generics #where_clause_to_owned {
+                    type Owned = #name #ty_generics;
+
+                    #[inline(always)]
+                    fn to_owned(&self) -> Self::Owned {
+                        let owned = <#inner_ty as #lib::borrow::ToOwned>::to_owned(&self.#newtype_member);
+                        #name { #owned_newtype_member : owned }
+                    }
+                }
+            }
+        }
+        None => quote! {},
+    };
+
+    // RESULT
+
     Ok(quote! {
         #impl_constructor
         #impl_constructor_mut
@@ -268,6 +342,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         #impl_unsafe_constructor_mut
         #impl_getter
         #(#trait_impls)*
+        #owned_type
     })
 }
 
@@ -321,14 +396,15 @@ impl<'a> TryFrom<&'a Data> for NewtypeMember {
 }
 
 // TODO: add the following:
-// - cull trait bounds if they aren't necessary? e.g. if the inner type is str, additional bounds
-//   for the derives are unnecessary. maybe do a check to see if the inner type has any generic
-//   parameters, and if not then skip codegen for the necessary bounds?
-// - corresponding owned types (i.e. *Buf types as in PathBuf)
+// - add #[inline] and #[inline(always)] attributes to all appropriate generated methods
+// - generate trait impls for the owned type based on whether or not the DST implements those
+//   traits (e.g. impl Debug for SelfBuf if impl Debug for Self)
 // - more derives:
 //   - impl TryFrom<&mut Inner> for &mut Self ("TryFromMut")
 //   - impl AsRef<Inner> for Self             ("AsRef")
-//   - impl ToOwned<Item = SelfBuf> for Self  ("ToOwned")
+// - cull trait bounds if they aren't necessary? e.g. if the inner type is str, additional bounds
+//   for the derives are unnecessary. maybe do a check to see if the inner type has any generic
+//   parameters, and if not then skip codegen for the necessary bounds?
 
 #[derive(Default)]
 struct DstNewtypeOpts {
@@ -348,6 +424,8 @@ struct DstNewtypeOpts {
     getter: Option<FnDescriptor>,
     /// The trait names to be implemented.
     traits: Vec<TraitName>,
+    /// The descriptor of the owned type to be generated.
+    owned: Option<NewtypeDescriptor>,
 }
 
 impl DstNewtypeOpts {
@@ -399,6 +477,11 @@ impl DstNewtypeOpts {
                     eq_token: _,
                     path,
                 } => try_set!(invariant = path, "invariant", token.span),
+                Arg::Owned {
+                    owned_token: token,
+                    eq_token: _,
+                    descriptor,
+                } => try_set!(owned = descriptor, "owned", token.span),
                 Arg::UnsafeConstructor {
                     unsafe_constructor_token: token,
                     eq_token: _,
@@ -441,13 +524,13 @@ impl DstNewtypeOpts {
 /// The `dizzy` attribute arguments on a type deriving `DstNewtype`.
 #[allow(dead_code)]
 enum Arg {
-    /// An argument of the form `constructor = <descriptor>`.
+    /// An argument of the form `constructor = <fn-descriptor>`.
     Constructor {
         constructor_token: keyword::constructor,
         eq_token: Token![=],
         descriptor: FnDescriptor,
     },
-    /// An argument of the form `constructor_mut = <descriptor>`.
+    /// An argument of the form `constructor_mut = <fn-descriptor>`.
     ConstructorMut {
         constructor_mut_token: keyword::constructor_mut,
         eq_token: Token![=],
@@ -465,7 +548,7 @@ enum Arg {
         eq_token: Token![=],
         ty: Type,
     },
-    /// An argument of the form `getter = <descriptor>`.
+    /// An argument of the form `getter = <fn-descriptor>`.
     Getter {
         getter_token: keyword::getter,
         eq_token: Token![=],
@@ -477,13 +560,19 @@ enum Arg {
         eq_token: Token![=],
         path: Path,
     },
-    /// An argument of the form `unsafe_constructor = <descriptor>`.
+    /// An argument of the form `owned = <type-descriptor>`
+    Owned {
+        owned_token: keyword::owned,
+        eq_token: Token![=],
+        descriptor: NewtypeDescriptor,
+    },
+    /// An argument of the form `unsafe_constructor = <fn-descriptor>`.
     UnsafeConstructor {
         unsafe_constructor_token: keyword::unsafe_constructor,
         eq_token: Token![=],
         descriptor: FnDescriptor,
     },
-    /// An argument of the form `unsafe_constructor_mut = <descriptor>`.
+    /// An argument of the form `unsafe_constructor_mut = <fn-descriptor>`.
     UnsafeConstructorMut {
         unsafe_constructor_mut_token: keyword::unsafe_constructor_mut,
         eq_token: Token![=],
@@ -532,6 +621,12 @@ impl Parse for Arg {
                 eq_token: input.parse()?,
                 path: input.parse()?,
             })
+        } else if lookahead.peek(keyword::owned) {
+            Ok(Self::Owned {
+                owned_token: input.parse()?,
+                eq_token: input.parse()?,
+                descriptor: input.parse()?,
+            })
         } else if lookahead.peek(keyword::unsafe_constructor) {
             Ok(Self::UnsafeConstructor {
                 unsafe_constructor_token: input.parse()?,
@@ -547,6 +642,28 @@ impl Parse for Arg {
         } else {
             Err(lookahead.error())
         }
+    }
+}
+
+/// A description of the interface of a generated newtype without reference to generic parameters.
+#[derive(Clone)]
+#[allow(dead_code)]
+struct NewtypeDescriptor {
+    visibility: Visibility,
+    ident: Ident,
+    paren_token: Paren,
+    inner: Type,
+}
+
+impl Parse for NewtypeDescriptor {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let content;
+        Ok(Self {
+            visibility: input.parse()?,
+            ident: input.parse()?,
+            paren_token: parenthesized!(content in input),
+            inner: content.parse()?,
+        })
     }
 }
 

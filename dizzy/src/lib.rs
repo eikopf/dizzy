@@ -19,6 +19,7 @@ pub mod lib {
     #[cfg(any(feature = "std", feature = "alloc"))]
     pub use self::core::slice;
 
+    pub use self::core::borrow;
     pub use self::core::clone;
     pub use self::core::convert;
     pub use self::core::default;

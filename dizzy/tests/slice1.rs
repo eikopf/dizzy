@@ -12,6 +12,7 @@ const fn slice1_invariant<T>(input: &[T]) -> bool {
 #[dizzy(unsafe_constructor_mut = pub const new_mut_unchecked)]
 #[dizzy(getter = pub const get)]
 #[dizzy(derive(Debug, CloneBoxed, IntoBoxed))]
+#[dizzy(owned = Vec1(Vec<T>))]
 struct Slice1<T> {
     __zst_garbage: (),
     inner: [T],
@@ -41,4 +42,10 @@ fn boxed_impls() {
     let boxed1: Box<Slice1<char>> = Slice1::new(&['a', 'b', 'c', 'd']).unwrap().into();
     let boxed2 = boxed1.clone();
     assert_eq!(boxed1, boxed2);
+}
+
+#[test]
+fn owned_type() {
+    let slice1: &Slice1<i32> = Slice1::new(&[-1, 2, -3, 4, -5, 6, -7, 8, -9, 10]).unwrap();
+    let _vec1 = slice1.to_owned();
 }
