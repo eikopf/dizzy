@@ -8,6 +8,8 @@ const fn slice1_invariant<T>(input: &[T]) -> bool {
 #[derive(DstNewtype)]
 #[repr(transparent)]
 #[dizzy(invariant = slice1_invariant, constructor = pub const new)]
+#[dizzy(constructor_mut = pub const new_mut)]
+#[dizzy(unsafe_constructor_mut = pub const new_mut_unchecked)]
 #[dizzy(getter = pub const get)]
 #[dizzy(derive(CloneBoxed), clone_bounds = T: Clone)]
 struct Slice1<T> {
@@ -19,4 +21,17 @@ struct Slice1<T> {
 fn constructor() {
     assert!(Slice1::<()>::new(&[]).is_none());
     assert!(Slice1::<()>::new(&[()]).is_some());
+}
+
+#[test]
+fn constructor_mut() {
+    let mut buf: Vec<u8> = vec![0, 1, 2, 3, 4, 5, 6, 7, 8];
+    let _slice1_mut: &mut Slice1<u8> = Slice1::new_mut(&mut buf).unwrap();
+}
+
+#[test]
+fn unsafe_constructor_mut() {
+    let mut buf: Vec<u8> = vec![0, 1, 2, 3, 4, 5, 6, 7, 8];
+    // SAFETY: `buf` is clearly non-empty
+    let _slice1_mut = unsafe { Slice1::new_mut_unchecked(&mut buf) };
 }
