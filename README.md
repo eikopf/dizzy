@@ -48,6 +48,19 @@ assert!(Slice1::new(&[()]).is_ok());
 
 More examples can be found in the `tests/` directory.
 
+## Motivation
+The central focus of this crate is avoiding boilerplate, and in particular avoiding _unsafe_ boilerplate. When working with DST newtypes, it is often necessary to use unsafe code for even the most basic operations: construction requires [`core::mem::transmute`] and cloning a boxed DST usually entails either casting raw pointers or a less optimal conversion through `String` or `Vec`. You might also want to implement common traits like `Deref<Item = Inner>`, `AsRef<Inner>`, `TryFrom<Inner>`, `Into<Inner>`, `Debug` (via the inner field), and then to also define a corresponding owned type that wraps a mutable buffer, and at a certain point you will find yourself with an absurd amount of code for a few simple types that do almost nothing except convey a guarantee about their contents.
+
+But DST newtypes can be incredibly useful! The standard library uses them for types like `CStr`, `OsStr`, and `Path`, and almost every protocol implementation finds itself dealing with string slices that obey a certain invariant at some point. Take as an example [RFC 8984](https://datatracker.ietf.org/doc/html/rfc8984), which defines a JSON representation for calendar data; you need at least the following newtypes of `str`:
+- `Id`, a string of at least 1 and at most 255 bytes that matches the regex `/[A-Za-z0-9\-\_]*/`.
+- `TimeZoneId`, a string beginning with `/` that is a valid RFC 5545 `paramtext` value.
+- `ImplicitJsonPointer`, an RFC 6901 JSON pointer string without the leading `/`.
+- `JsonPointer`, an RFC 6901 JSON pointer string *with* the leading `/`.
+- `Uri`, an RFC3986 URI string.
+- `Uid`, a unique identifier of roughly 255 bytes which is probably an RFC 4122 UUID.
+
+To implement all these newtypes, their traits, methods, and corresponding owned types by hand would be an enormous waste of time. You should only have to define a function for the invariant each of them obeys, declare that their inner type is `str`, and have the rest of the code automatically implemented. This is the exact purpose for which `dizzy` exists.
+
 ## Attributes
 
 By itself, applying `#[derive(DstNewtype)]` does almost nothing[^derive-dst-newtype-effects] except error if the `invariant` attribute has not been set. To generate methods and trait implementations, more attributes must be set using attributes of the forms `#[dizzy(<key> = <value>)]` and `#[dizzy(<key>(...))]`. These values can be set in multiple attributes, or within a single attribute delimited by commas.
@@ -106,6 +119,8 @@ identifier = ? The Rust Reference §2.3  ?;
 
 ## Mutability
 In general, it is unsound to provide (safe) mutable access to the inner value of a newtype. As a simple example, consider the `AsciiStr` type defined above: if you had mutable access to the underlying `str` then you could very easily replace one of the bytes of the string with a byte outside the ASCII range. For this reason, `dizzy` does not provide facilities for automatically generating mutable getters[^mutable-constructors-are-allowed] or implementing the [`DerefMut`](core::ops::DerefMut) trait, among other potentially unsound operations.
+
+However, it is trivial to convert from `&mut Self` to `&mut Inner` within the defining module, and there are clearly cases where this conversion is useful. So the contract for mutability is as follows: you **must** ensure that all usages of mutable references to the inner value uphold the invariant of the newtype. Avoid interacting with the inner value directly rather than through generated methods as much as possible. Violating the invariant may cause undefined behavior, and will almost certainly cause logical bugs.
 
 [^derive-dst-newtype-effects]: This isn't quite true, since `DstNewtype` will produce an error if the subject item is not a struct with at least one member, and also if that struct does not have the `#[repr(transparent)]` attribute. That transparency check is particularly important because the rest of the crate relies on newtype structs having the same representation as their underlying types.
 
