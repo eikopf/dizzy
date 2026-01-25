@@ -2,7 +2,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
     Attribute, Data, DeriveInput, Error, Generics, Ident, Index, Member, Path, Token, Type,
-    Visibility, WhereClause, WherePredicate, parenthesized,
+    TypeTuple, Visibility, WhereClause, WherePredicate, parenthesized,
     parse::{Parse, ParseStream},
     parse_quote,
     punctuated::Punctuated,
@@ -280,32 +280,77 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             let owned_newtype_member: Ident = parse_quote! { __dizzy_owned_inner };
             let doc_string = format!("An owned [`{}`]", ident);
 
+            let phantom_ty_param = make_phantom_type(generics);
+
+            let where_clause_deref = concat_predicate(
+                where_clause.cloned(),
+                parse_quote! { #owned_inner_ty: #lib::ops::Deref<Target = #inner_ty> },
+            );
+
+            let where_clause_deref_mut = concat_predicate(
+                Some(where_clause_deref.clone()),
+                parse_quote! { #owned_inner_ty: #lib::ops::DerefMut },
+            );
+
+            let where_clause_from = concat_predicate(
+                where_clause.cloned(),
+                parse_quote! { #owned_inner_ty: for<'__dizzy> #lib::convert::From<&'__dizzy #inner_ty> },
+            );
+
             let where_clause_to_owned = concat_predicate(
                 where_clause.cloned(),
                 parse_quote! { #inner_ty: #lib::borrow::ToOwned<Owned = #owned_inner_ty> },
             );
 
+            // we don't implement From<&Owned> for &Newtype or From<&mut Owned> for &mut Newtype
+            // here because both Vec and String don't implement these traits; instead they rely on
+            // the Deref, DerefMut, AsRef, and AsMut traits for the same functionality
+
             // TODO: implement traits:
-            // - Deref<Target = Newtype> for Owned
-            // - DerefMut<Target = Newtype> for Owned
-            // - From<&Owned> for &Newtype
-            // - From<&mut Owned> for &mut Newtype
-            // - From<&Newtype> for Owned
-            // - From<&mut Newtype> for Owned
+            // - From<&'a Owned> for Cow<'a, Newtype>
             // - AsRef<Newtype> for Owned
+            // - AsMut<Newtype> for Owned
 
             quote! {
                 #[doc = #doc_string]
                 #visibility struct #name #generics {
-                    #owned_newtype_member : #owned_inner_ty
+                    __data: #lib::marker::PhantomData<#phantom_ty_param>,
+                    #owned_newtype_member: #owned_inner_ty,
                 }
 
-                impl #impl_generics #lib::ops::Deref for #name #ty_generics #where_clause {
+                impl #impl_generics #lib::convert::From<& #ident #ty_generics> for #name #ty_generics #where_clause_from {
+                    fn from(value: & #ident #ty_generics) -> Self {
+                        let inner = <#owned_inner_ty as #lib::convert::From<& #inner_ty>>::from(&value.#newtype_member);
+                        Self { __data: #lib::marker::PhantomData, #owned_newtype_member: inner }
+                    }
+                }
+
+                impl #impl_generics #lib::convert::From<&mut #ident #ty_generics> for #name #ty_generics #where_clause_from {
+                    fn from(value: &mut #ident #ty_generics) -> Self {
+                        let inner = <#owned_inner_ty as #lib::convert::From<& #inner_ty>>::from(&value.#newtype_member);
+                        Self { __data: #lib::marker::PhantomData, #owned_newtype_member: inner }
+                    }
+                }
+
+                impl #impl_generics #lib::ops::Deref for #name #ty_generics #where_clause_deref {
                     type Target = #ident #ty_generics;
 
                     #[inline(always)]
                     fn deref(&self) -> &Self::Target {
-                        todo!()
+                        let inner_ref: &#inner_ty = <#owned_inner_ty as #lib::ops::Deref>::deref(&self.#owned_newtype_member);
+                        // SAFETY: transmuting from &Inner to &Newtype is known to be sound, as
+                        // enforced by the #[repr(transparent)] requirement
+                        unsafe { #lib::mem::transmute::<&#inner_ty, &#ident #ty_generics>(inner_ref) }
+                    }
+                }
+
+                impl #impl_generics #lib::ops::DerefMut for #name #ty_generics #where_clause_deref_mut {
+                    #[inline(always)]
+                    fn deref_mut(&mut self) -> &mut Self::Target {
+                        let inner_mut: &mut #inner_ty = <#owned_inner_ty as #lib::ops::DerefMut>::deref_mut(&mut self.#owned_newtype_member);
+                        // SAFETY: transmuting from &mut Inner to &mut Newtype is known to be sound, as
+                        // enforced by the #[repr(transparent)] requirement
+                        unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut #ident #ty_generics>(inner_mut) }
                     }
                 }
 
@@ -313,7 +358,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #[inline(always)]
                     fn borrow(&self) -> &#ident #ty_generics {
                         let borrowed = <#owned_inner_ty as #lib::borrow::Borrow<#inner_ty>>::borrow(&self.#owned_newtype_member);
-                        // SAFETY: this is a transmute from &Inner to &Self, which be sound given
+                        // SAFETY: this is a transmute from &Inner to &Newtype, which be sound given
                         // the enforced #[repr(transparent)] attribute on DST newtypes
                         unsafe { #lib::mem::transmute::<&#inner_ty, &#ident #ty_generics>(borrowed) }
                     }
@@ -325,7 +370,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #[inline(always)]
                     fn to_owned(&self) -> Self::Owned {
                         let owned = <#inner_ty as #lib::borrow::ToOwned>::to_owned(&self.#newtype_member);
-                        #name { #owned_newtype_member : owned }
+                        #name { __data: #lib::marker::PhantomData, #owned_newtype_member: owned }
                     }
                 }
             }
@@ -396,6 +441,10 @@ impl<'a> TryFrom<&'a Data> for NewtypeMember {
 }
 
 // TODO: add the following:
+// - refactor comments and docs to replace all usages of "Self" with a more descriptive term
+// - provide a way for the user to add documentation for the generated methods and types
+//   - this could probably be wrapped up in a way that allows the user to pass arbitrary
+//     attributes, since doc comments are just syntax sugar for attributes
 // - add #[inline] and #[inline(always)] attributes to all appropriate generated methods
 // - generate trait impls for the owned type based on whether or not the DST implements those
 //   traits (e.g. impl Debug for SelfBuf if impl Debug for Self)
@@ -870,6 +919,32 @@ impl TraitName {
             }
         }
     }
+}
+
+/// Converts a list of generic parameters into a single type that can be used as the parameter type
+/// for [`PhantomData`](std::marker::PhantomData).
+fn make_phantom_type(generics: &Generics) -> Type {
+    let mut tuple: TypeTuple = parse_quote! { () };
+
+    // every type parameter is encoded as its identifier and appended
+    for type_param in generics.type_params() {
+        let ident = &type_param.ident;
+        tuple.elems.push(Type::Path(parse_quote! { #ident }));
+    }
+
+    // every const parameter is encoded as the array `[(); {param}]` and appended
+    for const_param in generics.const_params() {
+        let ident = &const_param.ident;
+        tuple.elems.push(parse_quote! { [(); #ident] });
+    }
+
+    // each lifetime parameter is encoded as a reference `&{lifetime} ()` and appended
+    for lifetime_param in generics.lifetimes() {
+        let lifetime = &lifetime_param.lifetime;
+        tuple.elems.push(parse_quote! { &#lifetime () });
+    }
+
+    Type::Tuple(tuple)
 }
 
 /// Appends the given predicate to the given clause if any, otherwise constructs a new clause with

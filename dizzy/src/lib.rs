@@ -24,6 +24,7 @@ pub mod lib {
     pub use self::core::convert;
     pub use self::core::default;
     pub use self::core::fmt;
+    pub use self::core::marker;
     pub use self::core::mem;
     pub use self::core::ops;
     pub use self::core::option;
