@@ -283,6 +283,11 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
             let phantom_ty_param = make_phantom_type(generics);
 
+            let where_clause_from = concat_predicate(
+                where_clause.cloned(),
+                parse_quote! { #owned_inner_ty: for<'__dizzy> #lib::convert::From<&'__dizzy #inner_ty> },
+            );
+
             let where_clause_deref = concat_predicate(
                 where_clause.cloned(),
                 parse_quote! { #owned_inner_ty: #lib::ops::Deref<Target = #inner_ty> },
@@ -293,9 +298,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 parse_quote! { #owned_inner_ty: #lib::ops::DerefMut },
             );
 
-            let where_clause_from = concat_predicate(
+            let where_clause_as_ref = concat_predicate(
                 where_clause.cloned(),
-                parse_quote! { #owned_inner_ty: for<'__dizzy> #lib::convert::From<&'__dizzy #inner_ty> },
+                parse_quote! { #owned_inner_ty: #lib::convert::AsRef<#inner_ty> },
+            );
+
+            let where_clause_as_mut = concat_predicate(
+                where_clause.cloned(),
+                parse_quote! { #owned_inner_ty: #lib::convert::AsMut<#inner_ty> },
             );
 
             let where_clause_to_owned = concat_predicate(
@@ -349,6 +359,26 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #[inline(always)]
                     fn deref_mut(&mut self) -> &mut Self::Target {
                         let inner_mut: &mut #inner_ty = <#owned_inner_ty as #lib::ops::DerefMut>::deref_mut(&mut self.#owned_newtype_member);
+                        // SAFETY: transmuting from &mut Inner to &mut Newtype is known to be sound, as
+                        // enforced by the #[repr(transparent)] requirement
+                        unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut #ident #ty_generics>(inner_mut) }
+                    }
+                }
+
+                impl #impl_generics #lib::convert::AsRef<#ident #ty_generics> for #name #ty_generics #where_clause_as_ref {
+                    #[inline(always)]
+                    fn as_ref(&self) -> &#ident #ty_generics {
+                        let inner_ref = <#owned_inner_ty as #lib::convert::AsRef<#inner_ty>>::as_ref(&self.#owned_newtype_member);
+                        // SAFETY: transmuting from &Inner to &Newtype is known to be sound, as
+                        // enforced by the #[repr(transparent)] requirement
+                        unsafe { #lib::mem::transmute::<&#inner_ty, &#ident #ty_generics>(inner_ref) }
+                    }
+                }
+
+                impl #impl_generics #lib::convert::AsMut<#ident #ty_generics> for #name #ty_generics #where_clause_as_mut {
+                    #[inline(always)]
+                    fn as_mut(&mut self) -> &mut #ident #ty_generics {
+                        let inner_mut = <#owned_inner_ty as #lib::convert::AsMut<#inner_ty>>::as_mut(&mut self.#owned_newtype_member);
                         // SAFETY: transmuting from &mut Inner to &mut Newtype is known to be sound, as
                         // enforced by the #[repr(transparent)] requirement
                         unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut #ident #ty_generics>(inner_mut) }
