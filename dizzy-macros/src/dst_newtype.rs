@@ -1,8 +1,9 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
-    Attribute, Data, DeriveInput, Error, Generics, Ident, Index, Member, Path, Token, Type,
-    TypeTuple, Visibility, WhereClause, WherePredicate, parenthesized,
+    Attribute, Data, DeriveInput, Error, GenericArgument, Generics, Ident, Index, Member, Path,
+    PathArguments, ReturnType, Token, Type, TypeTuple, Visibility, WhereClause, WherePredicate,
+    parenthesized,
     parse::{Parse, ParseStream},
     parse_quote,
     punctuated::Punctuated,
@@ -918,6 +919,63 @@ impl TraitName {
                 }
             }
         }
+    }
+}
+
+/// Returns `true` if the given type might be generic with respect to the given [`Generics`]. This
+/// is used to decide whether it is sound to elide certain bounds on generated trait
+/// implementations.
+#[allow(dead_code)]
+fn type_may_be_generic(ty: &Type, generics: &Generics) -> bool {
+    match ty {
+        Type::Path(ty) => match ty.path.get_ident() {
+            Some(ident) => generics.type_params().any(|param| &param.ident == ident),
+            None => match ty.path.segments.iter().last() {
+                None => true,
+                Some(segment) => match &segment.arguments {
+                    PathArguments::None => false,
+                    PathArguments::AngleBracketed(args) => args.args.iter().any(|arg| match arg {
+                        GenericArgument::Type(ty) => type_may_be_generic(ty, generics),
+                        _ => false,
+                    }),
+                    PathArguments::Parenthesized(args) => {
+                        let ret_ty_is_generic = match &args.output {
+                            ReturnType::Default => false,
+                            ReturnType::Type(_, ty) => type_may_be_generic(ty, generics),
+                        };
+
+                        ret_ty_is_generic
+                            || args
+                                .inputs
+                                .iter()
+                                .any(|ty| type_may_be_generic(ty, generics))
+                    }
+                },
+            },
+        },
+        Type::Array(ty) => type_may_be_generic(&ty.elem, generics),
+        Type::BareFn(ty) => {
+            let ret_ty_is_generic = match &ty.output {
+                ReturnType::Default => false,
+                ReturnType::Type(_, ty) => type_may_be_generic(ty, generics),
+            };
+
+            ret_ty_is_generic
+                || ty
+                    .inputs
+                    .iter()
+                    .any(|arg| type_may_be_generic(&arg.ty, generics))
+        }
+        Type::Group(ty) => type_may_be_generic(&ty.elem, generics),
+        Type::Never(_) => false,
+        Type::Paren(ty) => type_may_be_generic(&ty.elem, generics),
+        Type::Ptr(ty) => type_may_be_generic(&ty.elem, generics),
+        Type::Reference(ty) => type_may_be_generic(&ty.elem, generics),
+        Type::Slice(ty) => type_may_be_generic(&ty.elem, generics),
+        Type::TraitObject(_) => false,
+        Type::Tuple(ty) => ty.elems.iter().any(|ty| type_may_be_generic(ty, generics)),
+        Type::ImplTrait(_) | Type::Infer(_) | Type::Macro(_) | Type::Verbatim(_) => true,
+        _ => unimplemented!(),
     }
 }
 
