@@ -16,9 +16,6 @@ pub mod lib {
         pub use std::*;
     }
 
-    #[cfg(any(feature = "std", feature = "alloc"))]
-    pub use self::core::slice;
-
     pub use self::core::borrow;
     pub use self::core::clone;
     pub use self::core::convert;
@@ -33,6 +30,11 @@ pub mod lib {
 
     pub use self::core::option::Option::{self, None, Some};
     pub use self::core::result::Result::{self, Err, Ok};
+
+    #[cfg(all(feature = "alloc", not(feature = "std")))]
+    pub use alloc::borrow::{Cow, ToOwned};
+    #[cfg(feature = "std")]
+    pub use std::borrow::{Cow, ToOwned};
 
     #[cfg(all(feature = "alloc", not(feature = "std")))]
     pub use alloc::boxed::Box;
