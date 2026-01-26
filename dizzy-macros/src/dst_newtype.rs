@@ -256,6 +256,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     // TRAIT IMPLS
 
+    // we don't deduplicate trait names here, and instead rely on the compiler to report duplicate
+    // trait implementations explicitly
     let trait_impls = opts
         .traits
         .into_iter()
@@ -308,9 +310,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 parse_quote! { #owned_inner_ty: #lib::convert::AsMut<#inner_ty> },
             );
 
+            let where_clause_borrow = concat_predicate(
+                where_clause.cloned(),
+                parse_quote! { #owned_inner_ty: #lib::convert::Borrow<#inner_ty> },
+            );
+
             let where_clause_to_owned = concat_predicate(
                 where_clause.cloned(),
-                parse_quote! { #inner_ty: #lib::borrow::ToOwned<Owned = #owned_inner_ty> },
+                parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> },
             );
 
             // we don't implement From<&Owned> for &Newtype or From<&mut Owned> for &mut Newtype
@@ -385,7 +392,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     }
                 }
 
-                impl #impl_generics #lib::borrow::Borrow<#ident #ty_generics> for #name #ty_generics #where_clause {
+                impl #impl_generics #lib::borrow::Borrow<#ident #ty_generics> for #name #ty_generics #where_clause_borrow {
                     #[inline(always)]
                     fn borrow(&self) -> &#ident #ty_generics {
                         let borrowed = <#owned_inner_ty as #lib::borrow::Borrow<#inner_ty>>::borrow(&self.#owned_newtype_member);
@@ -395,12 +402,12 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     }
                 }
 
-                impl #impl_generics #lib::borrow::ToOwned for #ident #ty_generics #where_clause_to_owned {
+                impl #impl_generics #lib::ToOwned for #ident #ty_generics #where_clause_to_owned {
                     type Owned = #name #ty_generics;
 
                     #[inline(always)]
                     fn to_owned(&self) -> Self::Owned {
-                        let owned = <#inner_ty as #lib::borrow::ToOwned>::to_owned(&self.#newtype_member);
+                        let owned = <#inner_ty as #lib::ToOwned>::to_owned(&self.#newtype_member);
                         #name { __data: #lib::marker::PhantomData, #owned_newtype_member: owned }
                     }
                 }
