@@ -873,7 +873,7 @@ impl TraitName {
                 impl #impl_generics #lib::convert::From<&#def_name #ty_generics> for &#inner_ty #where_clause {
                     #[inline(always)]
                     fn from(value: &#def_name #ty_generics) -> Self {
-                        &self.#newtype_member
+                        &value.#newtype_member
                     }
                 }
             },
