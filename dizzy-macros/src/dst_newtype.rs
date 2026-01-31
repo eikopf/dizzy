@@ -15,6 +15,7 @@ mod keyword {
     syn::custom_keyword!(constructor);
     syn::custom_keyword!(constructor_mut);
     syn::custom_keyword!(derive);
+    syn::custom_keyword!(derive_owned);
     syn::custom_keyword!(error);
     syn::custom_keyword!(getter);
     syn::custom_keyword!(invariant);
@@ -32,7 +33,8 @@ mod keyword {
     syn::custom_keyword!(TryFrom);
 }
 
-// TODO: add a `derive_owned` attribute as the owned analog to `derive`
+// TODO: add the following automatic trait impls for Owned:
+// - impl Clone
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.attrs.iter().any(attr_is_repr_transparent) {
@@ -131,34 +133,39 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     // we don't deduplicate trait names here, and instead rely on the compiler to report duplicate
     // trait implementations explicitly
-    let trait_impls = opts
-        .traits
-        .into_iter()
-        .map(|trait_name| {
-            trait_name.render_with(
-                ident.clone(),
-                &input.generics,
-                &invariant,
-                &member,
-                opts.error_type.as_ref(),
-            )
-        })
-        .collect::<Vec<_>>();
+    let trait_impls = opts.traits.into_iter().map(|trait_name| {
+        trait_name.render_with(
+            ident.clone(),
+            &input.generics,
+            &invariant,
+            &member,
+            opts.error_type.as_ref(),
+        )
+    });
 
     // OWNED TYPE
-    let owned_type = opts
-        .owned
+    let owned_type_descriptor = opts.owned.as_ref().map(|descriptor| OwnedTypeDescriptor {
+        newtype_ident: ident,
+        generics: &input.generics,
+        member: &member,
+        descriptor,
+    });
+
+    let owned_type = owned_type_descriptor
         .as_ref()
-        .map(|descriptor| {
-            OwnedTypeDescriptor {
-                newtype_ident: ident,
-                generics: &input.generics,
-                member: &member,
-                descriptor,
-            }
-            .render()
-        })
-        .unwrap_or_default();
+        .map(OwnedTypeDescriptor::render);
+
+    let owned_trait_impls = if let Some(descriptor) = owned_type_descriptor.as_ref() {
+        let impls = opts
+            .owned_traits
+            .into_iter()
+            .map(|trait_name| trait_name.render_owned_with(descriptor));
+        quote! { #(#impls)* }
+    } else if !opts.owned_traits.is_empty() {
+        Error::new(ident.span(), "`derive_owned` requires `owned`").to_compile_error()
+    } else {
+        quote! {}
+    };
 
     // RESULT
 
@@ -170,6 +177,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         #impl_getter
         #(#trait_impls)*
         #owned_type
+        #owned_trait_impls
     })
 }
 
@@ -286,8 +294,7 @@ impl OwnedTypeDescriptor<'_> {
             inner: owned_inner_ty,
         } = self.descriptor;
 
-        let owned_newtype_member: Ident = parse_quote! { __dizzy_owned_inner };
-
+        let owned_newtype_member = owned_newtype_member();
         let phantom_ty_param = make_phantom_type(self.generics);
 
         let where_clause_with = |ty, predicate| {
@@ -496,6 +503,8 @@ struct DstNewtypeOpts {
     traits: Vec<TraitName>,
     /// The descriptor of the owned type to be generated.
     owned: Option<NewtypeDescriptor>,
+    /// The trait names to be implemented for the owned type.
+    owned_traits: Vec<TraitName>,
 }
 
 impl DstNewtypeOpts {
@@ -532,6 +541,7 @@ impl DstNewtypeOpts {
                 // we allow multiple derive arguments to occur, and just collect all the trait
                 // names into a single vector
                 Arg::Derive { trait_names, .. } => opts.traits.extend(trait_names),
+                Arg::DeriveOwned { trait_names, .. } => opts.owned_traits.extend(trait_names),
                 Arg::Error {
                     error_token: token,
                     eq_token: _,
@@ -612,6 +622,12 @@ enum Arg {
         paren_token: Paren,
         trait_names: Punctuated<TraitName, Token![,]>,
     },
+    /// An argument of the form `derive_owned(<trait-name> (, <trait-name>)*)`
+    DeriveOwned {
+        derive_owned_token: keyword::derive_owned,
+        paren_token: Paren,
+        trait_names: Punctuated<TraitName, Token![,]>,
+    },
     /// An argument of the form `error = <ty>`.
     Error {
         error_token: keyword::error,
@@ -670,6 +686,13 @@ impl Parse for Arg {
             let content;
             Ok(Self::Derive {
                 derive_token: input.parse()?,
+                paren_token: parenthesized!(content in input),
+                trait_names: content.parse_terminated(TraitName::parse, Token![,])?,
+            })
+        } else if lookahead.peek(keyword::derive_owned) {
+            let content;
+            Ok(Self::DeriveOwned {
+                derive_owned_token: input.parse()?,
                 paren_token: parenthesized!(content in input),
                 trait_names: content.parse_terminated(TraitName::parse, Token![,])?,
             })
@@ -994,6 +1017,101 @@ impl TraitName {
             }
         }
     }
+
+    /// Renders a trait name as the appropriate implementation for the owned type.
+    fn render_owned_with(&self, descriptor: &OwnedTypeDescriptor<'_>) -> TokenStream {
+        let lib = lib_path();
+        let (impl_generics, ty_generics, where_clause) = descriptor.generics.split_for_impl();
+
+        let newtype_ident = &descriptor.newtype_ident;
+        let newtype_member = &descriptor.member.member;
+        let inner_ty = &descriptor.member.ty;
+
+        let owned_name = &descriptor.descriptor.ident;
+        let owned_inner_ty = &descriptor.descriptor.inner;
+        let owned_newtype_member = owned_newtype_member();
+
+        match self {
+            TraitName::Debug(_) => {
+                let where_clause = concat_predicate_if_necessary(
+                    inner_ty,
+                    descriptor.generics,
+                    where_clause.cloned(),
+                    parse_quote! { #inner_ty: #lib::fmt::Debug },
+                );
+
+                let where_clause = concat_predicate_if_necessary(
+                    owned_inner_ty,
+                    descriptor.generics,
+                    where_clause,
+                    parse_quote! { #owned_inner_ty: #lib::ops::Deref<Target = #inner_ty> },
+                );
+
+                quote! {
+                    impl #impl_generics #lib::fmt::Debug for #owned_name #ty_generics #where_clause {
+                        #[inline(always)]
+                        fn fmt(&self, f: &mut #lib::fmt::Formatter<'_>) -> #lib::Result<(), #lib::fmt::Error> {
+                            let inner_deref = <#owned_name #ty_generics as #lib::ops::Deref>::deref(self);
+                            <#inner_ty as #lib::fmt::Debug>::fmt(&inner_deref.#newtype_member, f)
+                        }
+                    }
+                }
+            }
+            TraitName::IntoBoxed(_) => {
+                let where_clause = concat_predicate_if_necessary(
+                    owned_inner_ty,
+                    descriptor.generics,
+                    where_clause.cloned(),
+                    parse_quote! { #owned_inner_ty: #lib::convert::Into<#lib::Box<#inner_ty>> },
+                );
+
+                quote! {
+                    impl #impl_generics #lib::convert::From<#owned_name #ty_generics> for #lib::Box<#newtype_ident #ty_generics> #where_clause {
+                        #[inline(always)]
+                        fn from(value: #owned_name #ty_generics) -> Self {
+                            let owned_inner = value.#owned_newtype_member;
+                            let boxed_raw = <#owned_inner_ty as #lib::convert::Into<#lib::Box<#inner_ty>>>::into(owned_inner);
+
+                            // SAFETY: this is sound because the inner type and newtype have the same
+                            // layout, and the raw pointer obtained from a Box satisfies all the
+                            // preconditions of Box::from_raw
+                            unsafe {
+                                let ptr = #lib::Box::into_raw(boxed_raw);
+                                #lib::Box::from_raw(ptr as *mut #newtype_ident #ty_generics)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // invalid derives
+            TraitName::AsRef(token) => Error::new(
+                token.span,
+                "`AsRef` is an invalid argument to `derive_owned`",
+            )
+            .into_compile_error(),
+            TraitName::CloneBoxed(token) => Error::new(
+                token.span,
+                "`CloneBoxed` is an invalid argument to `derive_owned`",
+            )
+            .into_compile_error(),
+            TraitName::Deref(token) => Error::new(
+                token.span,
+                "`Deref` is an invalid argument to `derive_owned`",
+            )
+            .into_compile_error(),
+            TraitName::Into(token) => Error::new(
+                token.span,
+                "`Into` is an invalid argument to `derive_owned`",
+            )
+            .into_compile_error(),
+            TraitName::TryFrom(token) => Error::new(
+                token.span,
+                "`TryFrom` is an invalid argument to `derive_owned`",
+            )
+            .into_compile_error(),
+        }
+    }
 }
 
 fn transmute_ref(
@@ -1143,6 +1261,11 @@ fn concat_predicate(clause: Option<WhereClause>, predicate: WherePredicate) -> W
             predicates: Punctuated::from_iter(std::iter::once(predicate)),
         },
     }
+}
+
+/// Returns the identifier of the inner field for any generated owned type.
+fn owned_newtype_member() -> Ident {
+    parse_quote! { __dizzy_owned_inner }
 }
 
 /// Returns the path to the `lib` facade module.

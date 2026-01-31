@@ -15,6 +15,7 @@ const fn slice1_invariant<T>(input: &[T]) -> bool {
 #[dizzy(getter = pub const get)]
 #[dizzy(derive(AsRef, Debug, CloneBoxed, IntoBoxed))]
 #[dizzy(owned = Vec1(Vec<T>))]
+#[dizzy(derive_owned(Debug, IntoBoxed))]
 struct Slice1<T> {
     __zst_garbage: (),
     inner: [T],
@@ -59,4 +60,17 @@ fn cow_from_owned() {
     let cow: Cow<'_, Slice1<i32>> = Cow::from(&vec1);
     assert!(matches!(cow, Cow::Owned(_)));
     assert_eq!(cow.get(), &[1, 2, 3]);
+}
+
+#[test]
+fn debug_impls() {
+    let slice = Slice1::<u8>::new(b"hello, world!".as_slice()).unwrap();
+    let owned = Vec1::from(slice);
+    let boxed = Box::<Slice1<u8>>::from(slice);
+
+    // check that all debug impls are equivalent
+    assert_eq!(format!("{:?}", slice), format!("{:?}", owned));
+    assert_eq!(format!("{:?}", slice), format!("{:?}", boxed));
+    assert_eq!(format!("{:?}", owned), format!("{:?}", boxed));
+    assert_eq!(boxed, owned.into());
 }
