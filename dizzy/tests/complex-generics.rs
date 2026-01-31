@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::marker::PhantomData;
 
 use dizzy::DstNewtype;
@@ -12,4 +13,12 @@ use dizzy::DstNewtype;
 struct Str<'a, 'b, T, U = ()> {
     __data: PhantomData<(T, U, &'a (), &'b ())>,
     inner: str,
+}
+
+#[test]
+fn cow_from_owned() {
+    let s: &Str<'_, '_, ()> = Str::new("hello").unwrap();
+    let buf: StrBuf<'_, '_, ()> = s.to_owned();
+    let cow: Cow<'_, Str<'_, '_, ()>> = Cow::from(&buf);
+    assert!(matches!(cow, Cow::Owned(_)));
 }

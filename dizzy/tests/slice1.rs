@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use dizzy::DstNewtype;
 
 const fn slice1_invariant<T>(input: &[T]) -> bool {
@@ -48,4 +50,13 @@ fn boxed_impls() {
 fn owned_type() {
     let slice1: &Slice1<i32> = Slice1::new(&[-1, 2, -3, 4, -5, 6, -7, 8, -9, 10]).unwrap();
     let _vec1 = slice1.to_owned();
+}
+
+#[test]
+fn cow_from_owned() {
+    let slice1: &Slice1<i32> = Slice1::new(&[1, 2, 3]).unwrap();
+    let vec1: Vec1<i32> = slice1.to_owned();
+    let cow: Cow<'_, Slice1<i32>> = Cow::from(&vec1);
+    assert!(matches!(cow, Cow::Owned(_)));
+    assert_eq!(cow.get(), &[1, 2, 3]);
 }
