@@ -956,31 +956,47 @@ fn transmute_ref(
 #[allow(dead_code)]
 fn type_may_be_generic(ty: &Type, generics: &Generics) -> bool {
     match ty {
-        Type::Path(ty) => match ty.path.get_ident() {
-            Some(ident) => generics.type_params().any(|param| &param.ident == ident),
-            None => match ty.path.segments.iter().last() {
-                None => true,
-                Some(segment) => match &segment.arguments {
-                    PathArguments::None => false,
-                    PathArguments::AngleBracketed(args) => args.args.iter().any(|arg| match arg {
-                        GenericArgument::Type(ty) => type_may_be_generic(ty, generics),
-                        _ => false,
-                    }),
-                    PathArguments::Parenthesized(args) => {
-                        let ret_ty_is_generic = match &args.output {
-                            ReturnType::Default => false,
-                            ReturnType::Type(_, ty) => type_may_be_generic(ty, generics),
-                        };
+        Type::Path(ty) => {
+            // if the path has the form <{qself} as ..., recurse on qself and return early if it
+            // could be generic
+            if let Some(qself) = &ty.qself
+                && type_may_be_generic(&qself.ty, generics)
+            {
+                return true;
+            }
 
-                        ret_ty_is_generic
-                            || args
-                                .inputs
-                                .iter()
-                                .any(|ty| type_may_be_generic(ty, generics))
-                    }
-                },
-            },
-        },
+            // check if the path is a single identifier
+            match ty.path.get_ident() {
+                // single identifiers are generic if they appear as generic type parameters
+                Some(ident) => generics.type_params().any(|param| &param.ident == ident),
+                // longer paths are generic if any individual segment contains generics
+                None => ty
+                    .path
+                    .segments
+                    .iter()
+                    .any(|segment| match &segment.arguments {
+                        PathArguments::None => false,
+                        PathArguments::AngleBracketed(args) => {
+                            args.args.iter().any(|arg| match arg {
+                                GenericArgument::Type(ty) => type_may_be_generic(ty, generics),
+                                _ => false,
+                            })
+                        }
+                        PathArguments::Parenthesized(args) => {
+                            let ret_ty_is_generic = match &args.output {
+                                ReturnType::Default => false,
+                                ReturnType::Type(_, ty) => type_may_be_generic(ty, generics),
+                            };
+
+                            ret_ty_is_generic
+                                || args
+                                    .inputs
+                                    .iter()
+                                    .any(|ty| type_may_be_generic(ty, generics))
+                        }
+                    }),
+            }
+        }
         Type::Array(ty) => type_may_be_generic(&ty.elem, generics),
         Type::BareFn(ty) => {
             let ret_ty_is_generic = match &ty.output {
@@ -1000,10 +1016,15 @@ fn type_may_be_generic(ty: &Type, generics: &Generics) -> bool {
         Type::Ptr(ty) => type_may_be_generic(&ty.elem, generics),
         Type::Reference(ty) => type_may_be_generic(&ty.elem, generics),
         Type::Slice(ty) => type_may_be_generic(&ty.elem, generics),
-        Type::TraitObject(_) => false,
         Type::Tuple(ty) => ty.elems.iter().any(|ty| type_may_be_generic(ty, generics)),
-        Type::ImplTrait(_) | Type::Infer(_) | Type::Macro(_) | Type::Verbatim(_) => true,
-        _ => unimplemented!(),
+        Type::TraitObject(_)
+        | Type::ImplTrait(_)
+        | Type::Infer(_)
+        | Type::Macro(_)
+        | Type::Verbatim(_) => true,
+
+        // any unknown type is treated as potentially generic
+        _ => true,
     }
 }
 
@@ -1056,4 +1077,152 @@ fn lib_path() -> Path {
 /// Returns `true` iff `input` matches `#[repr(transparent)]`
 fn attr_is_repr_transparent(input: &Attribute) -> bool {
     input.path().is_ident("repr") && input.parse_args_with(keyword::transparent::parse).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    fn generics_with_t() -> Generics {
+        parse_quote! { <T> }
+    }
+
+    fn check(ty: Type, generics: &Generics, expected: bool) {
+        assert_eq!(
+            type_may_be_generic(&ty, generics),
+            expected,
+            "type_may_be_generic({:?}, ...) should be {}",
+            quote::quote!(#ty).to_string(),
+            expected,
+        );
+    }
+
+    #[test]
+    fn concrete_primitives_are_not_generic() {
+        let g = generics_with_t();
+        check(parse_quote! { str }, &g, false);
+        check(parse_quote! { u32 }, &g, false);
+        check(parse_quote! { bool }, &g, false);
+    }
+
+    #[test]
+    fn bare_type_param_is_generic() {
+        let g = generics_with_t();
+        check(parse_quote! { T }, &g, true);
+    }
+
+    #[test]
+    fn unrelated_type_param_is_not_generic() {
+        let g = generics_with_t();
+        check(parse_quote! { U }, &g, false);
+    }
+
+    #[test]
+    fn concrete_multi_segment_path() {
+        let g = generics_with_t();
+        check(parse_quote! { std::string::String }, &g, false);
+    }
+
+    #[test]
+    fn generic_in_angle_brackets() {
+        let g = generics_with_t();
+        check(parse_quote! { Vec<T> }, &g, true);
+        check(parse_quote! { Vec<u8> }, &g, false);
+        check(
+            parse_quote! { std::collections::HashMap<String, T> },
+            &g,
+            true,
+        );
+    }
+
+    #[test]
+    fn nested_generic() {
+        let g = generics_with_t();
+        check(parse_quote! { Option<Vec<T>> }, &g, true);
+        check(parse_quote! { Option<Vec<u8>> }, &g, false);
+    }
+
+    #[test]
+    fn reference_to_generic() {
+        let g = generics_with_t();
+        check(parse_quote! { &T }, &g, true);
+        check(parse_quote! { &str }, &g, false);
+        check(parse_quote! { &mut T }, &g, true);
+    }
+
+    #[test]
+    fn slice_of_generic() {
+        let g = generics_with_t();
+        check(parse_quote! { [T] }, &g, true);
+        check(parse_quote! { [u8] }, &g, false);
+    }
+
+    #[test]
+    fn array_of_generic() {
+        let g = generics_with_t();
+        check(parse_quote! { [T; 4] }, &g, true);
+        check(parse_quote! { [u8; 4] }, &g, false);
+    }
+
+    #[test]
+    fn pointer_to_generic() {
+        let g = generics_with_t();
+        check(parse_quote! { *const T }, &g, true);
+        check(parse_quote! { *mut T }, &g, true);
+        check(parse_quote! { *const u8 }, &g, false);
+    }
+
+    #[test]
+    fn tuple_with_generic() {
+        let g = generics_with_t();
+        check(parse_quote! { (T, u8) }, &g, true);
+        check(parse_quote! { (u8, u16) }, &g, false);
+        check(parse_quote! { () }, &g, false);
+    }
+
+    #[test]
+    fn bare_fn_with_generic() {
+        let g = generics_with_t();
+        check(parse_quote! { fn(T) -> u8 }, &g, true);
+        check(parse_quote! { fn(u8) -> T }, &g, true);
+        check(parse_quote! { fn(u8) -> u16 }, &g, false);
+    }
+
+    #[test]
+    fn never_type() {
+        let g = generics_with_t();
+        check(parse_quote! { ! }, &g, false);
+    }
+
+    #[test]
+    fn qualified_self_with_generic() {
+        let g = generics_with_t();
+        check(parse_quote! { <T as Iterator>::Item }, &g, true);
+        check(parse_quote! { <u8 as Iterator>::Item }, &g, false);
+    }
+
+    #[test]
+    fn multiple_type_params() {
+        let g: Generics = parse_quote! { <A, B> };
+        check(parse_quote! { A }, &g, true);
+        check(parse_quote! { B }, &g, true);
+        check(parse_quote! { C }, &g, false);
+        check(parse_quote! { Vec<A> }, &g, true);
+        check(parse_quote! { (A, B) }, &g, true);
+    }
+
+    #[test]
+    fn generic_in_non_final_segment() {
+        let g = generics_with_t();
+        check(parse_quote! { Foo::<T>::Bar }, &g, true);
+    }
+
+    #[test]
+    fn empty_generics() {
+        let g: Generics = parse_quote! {};
+        check(parse_quote! { str }, &g, false);
+        check(parse_quote! { T }, &g, false);
+        check(parse_quote! { Vec<u8> }, &g, false);
+    }
 }
