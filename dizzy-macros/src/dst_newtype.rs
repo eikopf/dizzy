@@ -31,18 +31,14 @@ mod keyword {
     syn::custom_keyword!(TryFrom);
 }
 
-// TODO: wire `type_may_be_generic` into trait-bound culling
 // TODO: refactor comments and docs to replace all usages of "Self" with a more descriptive term
 // TODO: provide a way for the user to add documentation (or arbitrary attributes) to generated
 //   methods and types
-// TODO: add #[inline] and #[inline(always)] attributes to all appropriate generated methods
 // TODO: generate trait impls for the owned type based on whether the DST implements those traits
 //   (e.g. impl Debug for OwnedBuf if impl Debug for Newtype)
 // TODO: more derives:
 //   - impl TryFrom<&mut Inner> for &mut Self ("TryFromMut")
 //   - impl AsRef<Inner> for Self             ("AsRef")
-// TODO: cull trait bounds when the inner type has no generic parameters (e.g. str), making
-//   additional bounds for derives unnecessary
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.attrs.iter().any(attr_is_repr_transparent) {
@@ -125,6 +121,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     {
         quote! {
             impl #impl_generics #ident #ty_generics #where_clause {
+                #[inline(always)]
                 #visibility #constness fn #name (&self) -> &#inner_ty {
                     &self.#newtype_member
                 }
@@ -355,6 +352,7 @@ impl OwnedTypeDescriptor<'_> {
             }
 
             impl #impl_generics #lib::convert::From<& #ident #ty_generics> for #name #ty_generics #where_clause_from {
+                #[inline(always)]
                 fn from(value: & #ident #ty_generics) -> Self {
                     let inner = <#owned_inner_ty as #lib::convert::From<& #inner_ty>>::from(&value.#newtype_member);
                     Self { __data: #lib::marker::PhantomData, #owned_newtype_member: inner }
@@ -362,6 +360,7 @@ impl OwnedTypeDescriptor<'_> {
             }
 
             impl #impl_generics #lib::convert::From<&mut #ident #ty_generics> for #name #ty_generics #where_clause_from {
+                #[inline(always)]
                 fn from(value: &mut #ident #ty_generics) -> Self {
                     let inner = <#owned_inner_ty as #lib::convert::From<& #inner_ty>>::from(&value.#newtype_member);
                     Self { __data: #lib::marker::PhantomData, #owned_newtype_member: inner }
@@ -633,7 +632,7 @@ enum Arg {
         eq_token: Token![=],
         path: Path,
     },
-    /// An argument of the form `owned = <type-descriptor>`
+    /// An argument of the form `owned = <newtype-descriptor>`
     Owned {
         owned_token: keyword::owned,
         eq_token: Token![=],
