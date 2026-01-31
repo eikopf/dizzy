@@ -132,10 +132,11 @@ identifier = ? The Rust Reference §2.3  ? ;
 A _newtype descriptor_ describes the interface of a newtype wrapping some inner type without making reference to its parameters. It has the following EBNF grammar:
 
 ```custom,{class=ebnf}
-newtype descriptor = [ visibility ], identifier, "(", type, ")" ;
-visibility = ? The Rust Reference §12.6 ? ;
-identifier = ? The Rust Reference §2.3  ? ;
-type       = ? The Rust Reference §10.1 ? ;
+newtype descriptor = { outer attribute }, [ visibility ], identifier, "(", type, ")" ;
+outer attribute = ? The Rust Reference §7    ? ;
+visibility      = ? The Rust Reference §12.6 ? ;
+identifier      = ? The Rust Reference §2.3  ? ;
+type            = ? The Rust Reference §10.1 ? ;
 ```
 
 ## Mutability

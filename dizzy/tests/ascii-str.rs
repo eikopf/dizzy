@@ -6,7 +6,7 @@ use dizzy::DstNewtype;
 #[dizzy(constructor = pub new)]
 #[dizzy(unsafe_constructor = pub new_unchecked)]
 #[dizzy(getter = const get)]
-#[dizzy(owned = pub AsciiString(String))]
+#[dizzy(owned = /** An owned [`AsciiStr`] */ #[derive(Debug)] pub AsciiString(String))]
 #[dizzy(derive(Debug, Deref, TryFrom))]
 pub struct AsciiStr(str);
 

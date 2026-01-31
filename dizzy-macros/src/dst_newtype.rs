@@ -278,6 +278,7 @@ impl OwnedTypeDescriptor<'_> {
             ty: inner_ty,
         } = self.member;
         let NewtypeDescriptor {
+            attrs,
             visibility,
             ident: name,
             paren_token: _,
@@ -285,7 +286,6 @@ impl OwnedTypeDescriptor<'_> {
         } = self.descriptor;
 
         let owned_newtype_member: Ident = parse_quote! { __dizzy_owned_inner };
-        let doc_string = format!("An owned [`{}`]", ident);
 
         let phantom_ty_param = make_phantom_type(self.generics);
 
@@ -342,7 +342,7 @@ impl OwnedTypeDescriptor<'_> {
         let transmute_borrowed = transmute_ref(&inner_ty, &newtype_ty, &quote! { borrowed }, false);
 
         quote! {
-            #[doc = #doc_string]
+            #(#attrs)*
             #visibility struct #name #generics {
                 __data: #lib::marker::PhantomData<#phantom_ty_param>,
                 #owned_newtype_member: #owned_inner_ty,
@@ -718,6 +718,7 @@ impl Parse for Arg {
 #[derive(Clone)]
 #[allow(dead_code)]
 struct NewtypeDescriptor {
+    attrs: Vec<Attribute>,
     visibility: Visibility,
     ident: Ident,
     paren_token: Paren,
@@ -728,6 +729,7 @@ impl Parse for NewtypeDescriptor {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let content;
         Ok(Self {
+            attrs: input.call(Attribute::parse_outer)?,
             visibility: input.parse()?,
             ident: input.parse()?,
             paren_token: parenthesized!(content in input),
