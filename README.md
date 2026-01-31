@@ -122,10 +122,11 @@ Some attributes use custom syntax, which is described here. If a syntax term is 
 A _function descriptor_ describes the interface of a function without making reference to its parameters or return type. It has the following EBNF grammar:
 
 ```custom,{class=ebnf}
-function descriptor = [ visibility ], [ constness ], identifier ;
+function descriptor = { outer attribute }, [ visibility ], [ constness ], identifier ;
 constness = "const" ;
-visibility = ? The Rust Reference §12.6 ? ;
-identifier = ? The Rust Reference §2.3  ? ;
+outer attribute = ? The Rust Reference §7    ? ;
+visibility      = ? The Rust Reference §12.6 ? ;
+identifier      = ? The Rust Reference §2.3  ? ;
 ```
 
 ### Newtype Descriptor

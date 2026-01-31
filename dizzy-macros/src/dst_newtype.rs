@@ -31,8 +31,6 @@ mod keyword {
     syn::custom_keyword!(TryFrom);
 }
 
-// TODO: provide a way for the user to add documentation (or arbitrary attributes) to generated
-//   methods and types
 // TODO: add a `derive_owned` attribute as the owned analog to `derive`
 // TODO: more derives:
 //   - impl AsRef<Inner> for Self             ("AsRef")
@@ -111,6 +109,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     // GETTER
 
     let impl_getter = if let Some(FnDescriptor {
+        attrs,
         visibility,
         constness,
         ident: name,
@@ -118,6 +117,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     {
         quote! {
             impl #impl_generics #ident #ty_generics #where_clause {
+                #(#attrs)*
                 #[inline(always)]
                 #visibility #constness fn #name (&self) -> &#inner_ty {
                     &self.#newtype_member
@@ -195,6 +195,7 @@ impl ConstructorDescriptor<'_> {
         let invariant = self.invariant;
         let error_ty = self.error_ty;
         let FnDescriptor {
+            attrs,
             visibility,
             constness,
             ident: name,
@@ -251,6 +252,7 @@ impl ConstructorDescriptor<'_> {
 
         quote! {
             impl #impl_generics #ident #ty_generics #where_clause {
+                #(#attrs)*
                 #visibility #constness #unsafe_token fn #name (input: &#mutability #inner_ty) -> #return_ty {
                     #body
                 }
@@ -741,6 +743,7 @@ impl Parse for NewtypeDescriptor {
 /// An untyped description of the interface of a generated function.
 #[derive(Clone)]
 struct FnDescriptor {
+    attrs: Vec<Attribute>,
     visibility: Visibility,
     constness: Option<Token![const]>,
     ident: Ident,
@@ -749,6 +752,7 @@ struct FnDescriptor {
 impl Parse for FnDescriptor {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         Ok(Self {
+            attrs: input.call(Attribute::parse_outer)?,
             visibility: input.parse()?,
             constness: input.parse()?,
             ident: input.parse()?,
