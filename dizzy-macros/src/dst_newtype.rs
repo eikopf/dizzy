@@ -31,6 +31,29 @@ mod keyword {
     syn::custom_keyword!(TryFrom);
 }
 
+// TODO: extract the `transmute::<&[mut] Inner, &[mut] Self>(...)` pattern (repeated ~11 times
+//   across constructors, owned type codegen, and TraitName::render_with) into a small helper that
+//   takes mutability and the two types and returns a TokenStream
+// TODO: extract owned type generation (the `owned_type` block in `expand`) into its own function
+//   to keep `expand` a clean orchestrator
+// TODO: consolidate the seven `where_clause_*` bindings in owned type codegen — they all follow
+//   `concat_predicate(where_clause.cloned(), parse_quote!{...})` and could be a closure or mapped
+//   from a list of predicates
+// TODO: wire `type_may_be_generic` into trait-bound culling or remove it to avoid dead code
+// TODO: replace `_ => unimplemented!()` in `type_may_be_generic` with `_ => true` for robustness
+//   against new `Type` variants
+// TODO: refactor comments and docs to replace all usages of "Self" with a more descriptive term
+// TODO: provide a way for the user to add documentation (or arbitrary attributes) to generated
+//   methods and types
+// TODO: add #[inline] and #[inline(always)] attributes to all appropriate generated methods
+// TODO: generate trait impls for the owned type based on whether the DST implements those traits
+//   (e.g. impl Debug for OwnedBuf if impl Debug for Newtype)
+// TODO: more derives:
+//   - impl TryFrom<&mut Inner> for &mut Self ("TryFromMut")
+//   - impl AsRef<Inner> for Self             ("AsRef")
+// TODO: cull trait bounds when the inner type has no generic parameters (e.g. str), making
+//   additional bounds for derives unnecessary
+
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.attrs.iter().any(attr_is_repr_transparent) {
         return Err(Error::new(
@@ -66,174 +89,43 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     // CONSTRUCTORS
 
-    let impl_constructor = match (opts.constructor.clone(), opts.error_type.clone()) {
-        (
-            Some(FnDescriptor {
-                visibility,
-                constness,
-                ident: name,
-            }),
-            Some(error_ty),
-        ) => quote! {
-            impl #impl_generics #ident #ty_generics #where_clause {
-                #visibility #constness fn #name (input: &#inner_ty) -> #lib::Result<&Self, #error_ty> {
-                    match #invariant (input) {
-                        #lib::Err(error) => #lib::Err(error),
-                        #lib::Ok(()) => #lib::Ok({
-                            // SAFETY: we have enforced repr(transparent) for Self, so this
-                            // transmute must be sound.
-                            unsafe { #lib::mem::transmute::<&#inner_ty, &Self>(input) }
-                        }),
-                    }
-                }
-            }
-        },
-        (
-            Some(FnDescriptor {
-                visibility,
-                constness,
-                ident: name,
-            }),
-            None,
-        ) => quote! {
-            impl #impl_generics #ident #ty_generics #where_clause {
-                #visibility #constness fn #name (input: &#inner_ty) -> #lib::Option<&Self> {
-                    match #invariant (input) {
-                        false => #lib::None,
-                        true => #lib::Some({
-                            // SAFETY: we have enforced repr(transparent) for Self, so this
-                            // transmute must be sound.
-                            unsafe { #lib::mem::transmute::<&#inner_ty, &Self>(input) }
-                        }),
-                    }
-                }
-            }
-        },
-        _ => quote! {},
+    let make_constructor = |fn_descriptor: &FnDescriptor, is_mut, is_unsafe| {
+        ConstructorDescriptor {
+            ident,
+            generics: &input.generics,
+            inner_ty: &inner_ty,
+            fn_descriptor,
+            error_ty: opts.error_type.as_ref(),
+            invariant: &invariant,
+            is_mut,
+            is_unsafe,
+        }
+        .render()
     };
 
-    let impl_constructor_mut = match (opts.constructor_mut.clone(), opts.error_type.clone()) {
-        (
-            Some(FnDescriptor {
-                visibility,
-                constness,
-                ident: name,
-            }),
-            Some(error_ty),
-        ) => quote! {
-            impl #impl_generics #ident #ty_generics #where_clause {
-                #visibility #constness fn #name (input: &mut #inner_ty) -> #lib::Result<&mut Self, #error_ty> {
-                    match #invariant (input) {
-                        #lib::Err(error) => #lib::Err(error),
-                        #lib::Ok(()) => #lib::Ok({
-                            // SAFETY: we have enforced repr(transparent) for Self, so this
-                            // transmute must be sound.
-                            unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut Self>(input) }
-                        }),
-                    }
-                }
-            }
-        },
-        (
-            Some(FnDescriptor {
-                visibility,
-                constness,
-                ident: name,
-            }),
-            None,
-        ) => quote! {
-            impl #impl_generics #ident #ty_generics #where_clause {
-                #visibility #constness fn #name (input: &mut #inner_ty) -> #lib::Option<&mut Self> {
-                    match #invariant (input) {
-                        false => #lib::None,
-                        true => #lib::Some({
-                            // SAFETY: we have enforced repr(transparent) for Self, so this
-                            // transmute must be sound.
-                            unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut Self>(input) }
-                        }),
-                    }
-                }
-            }
-        },
-        _ => quote! {},
-    };
+    let impl_constructor = opts
+        .constructor
+        .as_ref()
+        .map(|desc| make_constructor(desc, false, false))
+        .unwrap_or_default();
 
-    let impl_unsafe_constructor = match (opts.unsafe_constructor.clone(), opts.error_type.clone()) {
-        (
-            Some(FnDescriptor {
-                visibility,
-                constness,
-                ident: name,
-            }),
-            Some(_),
-        ) => quote! {
-            impl #impl_generics #ident #ty_generics #where_clause {
-                #visibility #constness unsafe fn #name (input: &#inner_ty) -> &Self {
-                    debug_assert!(#invariant(input).is_ok());
-                    // SAFETY: we have enforced repr(transparent) for Self, so this transmute must
-                    // be sound.
-                    unsafe { #lib::mem::transmute::<&#inner_ty, &Self>(input) }
-                }
-            }
-        },
-        (
-            Some(FnDescriptor {
-                visibility,
-                constness,
-                ident: name,
-            }),
-            None,
-        ) => quote! {
-            impl #impl_generics #ident #ty_generics #where_clause {
-                #visibility #constness unsafe fn #name (input: &#inner_ty) -> &Self {
-                    debug_assert!(#invariant(input));
-                    // SAFETY: we have enforced repr(transparent) for Self, so this transmute must
-                    // be sound.
-                    unsafe { #lib::mem::transmute::<&#inner_ty, &Self>(input) }
-                }
-            }
-        },
-        _ => quote! {},
-    };
+    let impl_constructor_mut = opts
+        .constructor_mut
+        .as_ref()
+        .map(|desc| make_constructor(desc, true, false))
+        .unwrap_or_default();
 
-    let impl_unsafe_constructor_mut =
-        match (opts.unsafe_constructor_mut.clone(), opts.error_type.clone()) {
-            (
-                Some(FnDescriptor {
-                    visibility,
-                    constness,
-                    ident: name,
-                }),
-                Some(_),
-            ) => quote! {
-                impl #impl_generics #ident #ty_generics #where_clause {
-                    #visibility #constness unsafe fn #name (input: &mut #inner_ty) -> &mut Self {
-                        debug_assert!(#invariant(input).is_ok());
-                        // SAFETY: we have enforced repr(transparent) for Self, so this transmute must
-                        // be sound.
-                        unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut Self>(input) }
-                    }
-                }
-            },
-            (
-                Some(FnDescriptor {
-                    visibility,
-                    constness,
-                    ident: name,
-                }),
-                None,
-            ) => quote! {
-                impl #impl_generics #ident #ty_generics #where_clause {
-                    #visibility #constness unsafe fn #name (input: &mut #inner_ty) -> &mut Self {
-                        debug_assert!(#invariant(input));
-                        // SAFETY: we have enforced repr(transparent) for Self, so this transmute must
-                        // be sound.
-                        unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut Self>(input) }
-                    }
-                }
-            },
-            _ => quote! {},
-        };
+    let impl_unsafe_constructor = opts
+        .unsafe_constructor
+        .as_ref()
+        .map(|desc| make_constructor(desc, false, true))
+        .unwrap_or_default();
+
+    let impl_unsafe_constructor_mut = opts
+        .unsafe_constructor_mut
+        .as_ref()
+        .map(|desc| make_constructor(desc, true, true))
+        .unwrap_or_default();
 
     // GETTER
 
@@ -312,7 +204,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
             let where_clause_borrow = concat_predicate(
                 where_clause.cloned(),
-                parse_quote! { #owned_inner_ty: #lib::convert::Borrow<#inner_ty> },
+                parse_quote! { #owned_inner_ty: #lib::borrow::Borrow<#inner_ty> },
             );
 
             let where_clause_to_owned = concat_predicate(
@@ -429,6 +321,99 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
+/// The data of a newtype constructor method.
+struct ConstructorDescriptor<'a> {
+    ident: &'a Ident,
+    generics: &'a Generics,
+    inner_ty: &'a Type,
+    fn_descriptor: &'a FnDescriptor,
+    error_ty: Option<&'a Type>,
+    invariant: &'a Path,
+    is_mut: bool,
+    is_unsafe: bool,
+}
+
+impl ConstructorDescriptor<'_> {
+    fn render(&self) -> TokenStream {
+        let lib = lib_path();
+        let (impl_generics, ty_generics, where_clause) = self.generics.split_for_impl();
+        let ident = self.ident;
+        let inner_ty = self.inner_ty;
+        let invariant = self.invariant;
+        let error_ty = self.error_ty;
+        let FnDescriptor {
+            visibility,
+            constness,
+            ident: name,
+        } = self.fn_descriptor;
+
+        let mutability = if self.is_mut {
+            quote! { mut }
+        } else {
+            quote! {}
+        };
+
+        let body = if self.is_unsafe {
+            let debug_check = match error_ty {
+                Some(_) => quote! { debug_assert!(#invariant(input).is_ok()); },
+                None => quote! { debug_assert!(#invariant(input)); },
+            };
+            quote! {
+                #debug_check
+                // SAFETY: we have enforced repr(transparent) for Self, so this transmute must
+                // be sound.
+                unsafe { #lib::mem::transmute::<&#mutability #inner_ty, &#mutability Self>(input) }
+            }
+        } else {
+            match error_ty {
+                Some(_) => quote! {
+                    match #invariant(input) {
+                        #lib::Err(error) => #lib::Err(error),
+                        #lib::Ok(()) => #lib::Ok({
+                            // SAFETY: we have enforced repr(transparent) for Self, so this
+                            // transmute must be sound.
+                            unsafe { #lib::mem::transmute::<&#mutability #inner_ty, &#mutability Self>(input) }
+                        }),
+                    }
+                },
+                None => quote! {
+                    match #invariant(input) {
+                        false => #lib::None,
+                        true => #lib::Some({
+                            // SAFETY: we have enforced repr(transparent) for Self, so this
+                            // transmute must be sound.
+                            unsafe { #lib::mem::transmute::<&#mutability #inner_ty, &#mutability Self>(input) }
+                        }),
+                    }
+                },
+            }
+        };
+
+        let unsafe_token = if self.is_unsafe {
+            quote! { unsafe }
+        } else {
+            quote! {}
+        };
+
+        let return_ty = if self.is_unsafe {
+            quote! { &#mutability Self }
+        } else {
+            match error_ty {
+                Some(error_ty) => quote! { #lib::Result<&#mutability Self, #error_ty> },
+                None => quote! { #lib::Option<&#mutability Self> },
+            }
+        };
+
+        quote! {
+            impl #impl_generics #ident #ty_generics #where_clause {
+                #visibility #constness #unsafe_token fn #name (input: &#mutability #inner_ty) -> #return_ty {
+                    #body
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct NewtypeMember {
     member: Member,
@@ -477,21 +462,6 @@ impl<'a> TryFrom<&'a Data> for NewtypeMember {
         }
     }
 }
-
-// TODO: add the following:
-// - refactor comments and docs to replace all usages of "Self" with a more descriptive term
-// - provide a way for the user to add documentation for the generated methods and types
-//   - this could probably be wrapped up in a way that allows the user to pass arbitrary
-//     attributes, since doc comments are just syntax sugar for attributes
-// - add #[inline] and #[inline(always)] attributes to all appropriate generated methods
-// - generate trait impls for the owned type based on whether or not the DST implements those
-//   traits (e.g. impl Debug for SelfBuf if impl Debug for Self)
-// - more derives:
-//   - impl TryFrom<&mut Inner> for &mut Self ("TryFromMut")
-//   - impl AsRef<Inner> for Self             ("AsRef")
-// - cull trait bounds if they aren't necessary? e.g. if the inner type is str, additional bounds
-//   for the derives are unnecessary. maybe do a check to see if the inner type has any generic
-//   parameters, and if not then skip codegen for the necessary bounds?
 
 #[derive(Default)]
 struct DstNewtypeOpts {
