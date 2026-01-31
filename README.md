@@ -107,6 +107,7 @@ The `owned` attribute may be set to a [newtype descriptor](#newtype-descriptor),
 
 ### `derive`
 The `derive` attribute takes the form `derive(<ident> (, <ident>)*)`, in which each identifier corresponds to a trait implementation. The valid identifiers are as follows:
+- `AsRef` will generate an `AsRef<Inner>` implementation for `Self` by returning a reference to the underlying field.
 - `CloneBoxed` will generate a `Clone` implementation for `Box<Self>` by calling `<Box<Inner> as From<&Inner>>::from` and converting the resulting `Box<Inner>` into a `Box<Self>`. It introduces an additional `Box<Inner>: for<'a> From<&'a Inner>` bound on the resulting implementation.
 - `Debug` will generate a `Debug` implementation for `Self` by passing the underlying value to `<Inner as Debug>::fmt`. It introduces an additional `Inner: Debug` bound on the resulting implementation.
 - `Deref` will generate a `Deref` implementation for `Self` with `Item = Inner` by extracting the underlying value.

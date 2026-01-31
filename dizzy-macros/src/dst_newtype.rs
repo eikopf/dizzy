@@ -23,6 +23,7 @@ mod keyword {
     syn::custom_keyword!(unsafe_constructor);
     syn::custom_keyword!(unsafe_constructor_mut);
 
+    syn::custom_keyword!(AsRef);
     syn::custom_keyword!(CloneBoxed);
     syn::custom_keyword!(Debug);
     syn::custom_keyword!(Deref);
@@ -32,8 +33,6 @@ mod keyword {
 }
 
 // TODO: add a `derive_owned` attribute as the owned analog to `derive`
-// TODO: more derives:
-//   - impl AsRef<Inner> for Self             ("AsRef")
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.attrs.iter().any(attr_is_repr_transparent) {
@@ -763,6 +762,8 @@ impl Parse for FnDescriptor {
 /// The name of a trait that can be automatically implemented for a newtype.
 #[allow(dead_code)]
 enum TraitName {
+    /// Implements [`AsRef<Inner>`] for `Self`.
+    AsRef(keyword::AsRef),
     /// Implements [`Clone`] for `Box<Self>` via `Box<Inner>`.
     CloneBoxed(keyword::CloneBoxed),
     /// Implements [`Debug`] for `Self` via `Inner`.
@@ -781,7 +782,9 @@ impl Parse for TraitName {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let lookahead = input.lookahead1();
 
-        if lookahead.peek(keyword::CloneBoxed) {
+        if lookahead.peek(keyword::AsRef) {
+            Ok(Self::AsRef(input.parse()?))
+        } else if lookahead.peek(keyword::CloneBoxed) {
             Ok(Self::CloneBoxed(input.parse()?))
         } else if lookahead.peek(keyword::Debug) {
             Ok(Self::Debug(input.parse()?))
@@ -816,6 +819,16 @@ impl TraitName {
         } = member;
 
         match self {
+            TraitName::AsRef(_) => {
+                quote! {
+                    impl #impl_generics #lib::convert::AsRef<#inner_ty> for #def_name #ty_generics #where_clause {
+                        #[inline(always)]
+                        fn as_ref(&self) -> &#inner_ty {
+                            &self.#newtype_member
+                        }
+                    }
+                }
+            }
             TraitName::CloneBoxed(_) => {
                 let where_clause = concat_predicate_if_necessary(
                     inner_ty,

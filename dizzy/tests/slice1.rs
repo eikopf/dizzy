@@ -13,7 +13,7 @@ const fn slice1_invariant<T>(input: &[T]) -> bool {
 #[dizzy(constructor_mut = pub const new_mut)]
 #[dizzy(unsafe_constructor_mut = pub const new_mut_unchecked)]
 #[dizzy(getter = pub const get)]
-#[dizzy(derive(Debug, CloneBoxed, IntoBoxed))]
+#[dizzy(derive(AsRef, Debug, CloneBoxed, IntoBoxed))]
 #[dizzy(owned = Vec1(Vec<T>))]
 struct Slice1<T> {
     __zst_garbage: (),
