@@ -31,13 +31,10 @@ mod keyword {
     syn::custom_keyword!(TryFrom);
 }
 
-// TODO: refactor comments and docs to replace all usages of "Self" with a more descriptive term
 // TODO: provide a way for the user to add documentation (or arbitrary attributes) to generated
 //   methods and types
-// TODO: generate trait impls for the owned type based on whether the DST implements those traits
-//   (e.g. impl Debug for OwnedBuf if impl Debug for Newtype)
+// TODO: add a `derive_owned` attribute as the owned analog to `derive`
 // TODO: more derives:
-//   - impl TryFrom<&mut Inner> for &mut Self ("TryFromMut")
 //   - impl AsRef<Inner> for Self             ("AsRef")
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -912,25 +909,45 @@ impl TraitName {
                     None => &parse_quote! { () },
                 };
 
-                // Self is &Newtype here, so we write the transmute directly rather than calling
-                // transmute_ref
-                let transmute = {
-                    quote! {
-                        // SAFETY: this is sound because the newtype is repr(transparent) over its inner type
-                        unsafe { #lib::mem::transmute::<&#inner_ty, Self>(value) }
-                    }
-                };
+                let transmute_mut = transmute_ref(
+                    inner_ty,
+                    &quote! { #def_name #ty_generics },
+                    &quote! { value },
+                    true,
+                );
 
-                let try_from_body = match error_ty {
+                let transmute_ref = transmute_ref(
+                    inner_ty,
+                    &quote! { #def_name #ty_generics },
+                    &quote! { value },
+                    false,
+                );
+
+                let try_from_ref_body = match error_ty {
                     Some(_) => quote! {
                         match #invariant(value) {
-                            #lib::Ok(()) => #lib::Ok({ #transmute }),
+                            #lib::Ok(()) => #lib::Ok({ #transmute_ref }),
                             #lib::Err(error) => #lib::Err(error),
                         }
                     },
                     None => quote! {
                         match #invariant(value) {
-                            true => #lib::Ok({ #transmute }),
+                            true => #lib::Ok({ #transmute_ref }),
+                            false => #lib::Err(()),
+                        }
+                    },
+                };
+
+                let try_from_mut_body = match error_ty {
+                    Some(_) => quote! {
+                        match #invariant(value) {
+                            #lib::Ok(()) => #lib::Ok({ #transmute_mut }),
+                            #lib::Err(error) => #lib::Err(error),
+                        }
+                    },
+                    None => quote! {
+                        match #invariant(value) {
+                            true => #lib::Ok({ #transmute_mut }),
                             false => #lib::Err(()),
                         }
                     },
@@ -942,7 +959,16 @@ impl TraitName {
 
                         #[inline(always)]
                         fn try_from(value: &#inner_ty) -> #lib::Result<Self, Self::Error> {
-                            #try_from_body
+                            #try_from_ref_body
+                        }
+                    }
+
+                    impl #impl_generics #lib::convert::TryFrom<&mut #inner_ty> for &mut #def_name #ty_generics #where_clause {
+                        type Error = #conversion_error_ty;
+
+                        #[inline(always)]
+                        fn try_from(value: &mut #inner_ty) -> #lib::Result<Self, Self::Error> {
+                            #try_from_mut_body
                         }
                     }
                 }
