@@ -31,9 +31,7 @@ mod keyword {
     syn::custom_keyword!(TryFrom);
 }
 
-// TODO: wire `type_may_be_generic` into trait-bound culling or remove it to avoid dead code
-// TODO: replace `_ => unimplemented!()` in `type_may_be_generic` with `_ => true` for robustness
-//   against new `Type` variants
+// TODO: wire `type_may_be_generic` into trait-bound culling
 // TODO: refactor comments and docs to replace all usages of "Self" with a more descriptive term
 // TODO: provide a way for the user to add documentation (or arbitrary attributes) to generated
 //   methods and types
@@ -297,28 +295,44 @@ impl OwnedTypeDescriptor<'_> {
 
         let phantom_ty_param = make_phantom_type(self.generics);
 
-        let where_clause_with = |predicate| concat_predicate(where_clause.cloned(), predicate);
+        let where_clause_with = |ty, predicate| {
+            concat_predicate_if_necessary(ty, generics, where_clause.cloned(), predicate)
+        };
 
         let where_clause_from = where_clause_with(
+            owned_inner_ty,
             parse_quote! { #owned_inner_ty: for<'__dizzy> #lib::convert::From<&'__dizzy #inner_ty> },
         );
         let where_clause_deref = where_clause_with(
+            owned_inner_ty,
             parse_quote! { #owned_inner_ty: #lib::ops::Deref<Target = #inner_ty> },
         );
-        let where_clause_deref_mut = concat_predicate(
-            Some(where_clause_deref.clone()),
+        let where_clause_deref_mut = concat_predicate_if_necessary(
+            owned_inner_ty,
+            generics,
+            where_clause_deref.clone(),
             parse_quote! { #owned_inner_ty: #lib::ops::DerefMut },
         );
-        let where_clause_as_ref =
-            where_clause_with(parse_quote! { #owned_inner_ty: #lib::convert::AsRef<#inner_ty> });
-        let where_clause_as_mut =
-            where_clause_with(parse_quote! { #owned_inner_ty: #lib::convert::AsMut<#inner_ty> });
-        let where_clause_borrow =
-            where_clause_with(parse_quote! { #owned_inner_ty: #lib::borrow::Borrow<#inner_ty> });
-        let where_clause_to_owned =
-            where_clause_with(parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> });
-        let where_clause_cow =
-            where_clause_with(parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> });
+        let where_clause_as_ref = where_clause_with(
+            owned_inner_ty,
+            parse_quote! { #owned_inner_ty: #lib::convert::AsRef<#inner_ty> },
+        );
+        let where_clause_as_mut = where_clause_with(
+            owned_inner_ty,
+            parse_quote! { #owned_inner_ty: #lib::convert::AsMut<#inner_ty> },
+        );
+        let where_clause_borrow = where_clause_with(
+            owned_inner_ty,
+            parse_quote! { #owned_inner_ty: #lib::borrow::Borrow<#inner_ty> },
+        );
+        let where_clause_to_owned = where_clause_with(
+            owned_inner_ty,
+            parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> },
+        );
+        let where_clause_cow = where_clause_with(
+            inner_ty,
+            parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> },
+        );
 
         // We don't implement From<&Owned> for &Newtype or From<&mut Owned> for &mut Newtype
         // here because both Vec and String don't implement these traits; instead they rely on
@@ -801,7 +815,9 @@ impl TraitName {
 
         match self {
             TraitName::CloneBoxed(_) => {
-                let where_clause = concat_predicate(
+                let where_clause = concat_predicate_if_necessary(
+                    inner_ty,
+                    generics,
                     where_clause.cloned(),
                     parse_quote! { #lib::Box<#inner_ty>: for<'z> #lib::convert::From<&'z #inner_ty> },
                 );
@@ -824,7 +840,9 @@ impl TraitName {
                 }
             }
             TraitName::Debug(_) => {
-                let where_clause = concat_predicate(
+                let where_clause = concat_predicate_if_necessary(
+                    inner_ty,
+                    generics,
                     where_clause.cloned(),
                     parse_quote! { #inner_ty: #lib::fmt::Debug },
                 );
@@ -857,7 +875,9 @@ impl TraitName {
                 }
             },
             TraitName::IntoBoxed(_) => {
-                let where_clause = concat_predicate(
+                let where_clause = concat_predicate_if_necessary(
+                    inner_ty,
+                    generics,
                     where_clause.cloned(),
                     parse_quote! { #lib::Box<#inner_ty>: for<'z> #lib::convert::From<&'z #inner_ty> },
                 );
@@ -953,7 +973,6 @@ fn transmute_ref(
 /// Returns `true` if the given type might be generic with respect to the given [`Generics`]. This
 /// is used to decide whether it is sound to elide certain bounds on generated trait
 /// implementations.
-#[allow(dead_code)]
 fn type_may_be_generic(ty: &Type, generics: &Generics) -> bool {
     match ty {
         Type::Path(ty) => {
@@ -1052,6 +1071,19 @@ fn make_phantom_type(generics: &Generics) -> Type {
     }
 
     Type::Tuple(tuple)
+}
+
+/// Appends a predicate to the given clause if the given type may be generic.
+fn concat_predicate_if_necessary(
+    ty: &Type,
+    generics: &Generics,
+    clause: Option<WhereClause>,
+    predicate: WherePredicate,
+) -> Option<WhereClause> {
+    match type_may_be_generic(ty, generics) {
+        false => clause,
+        true => Some(concat_predicate(clause, predicate)),
+    }
 }
 
 /// Appends the given predicate to the given clause if any, otherwise constructs a new clause with
