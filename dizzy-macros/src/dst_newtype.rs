@@ -209,14 +209,18 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> },
             );
 
-            // we don't implement From<&Owned> for &Newtype or From<&mut Owned> for &mut Newtype
-            // here because both Vec and String don't implement these traits; instead they rely on
-            // the Deref, DerefMut, AsRef, and AsMut traits for the same functionality
+            let where_clause_cow = concat_predicate(
+                where_clause.cloned(),
+                parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> },
+            );
 
-            // TODO: implement traits:
-            // - From<&'a Owned> for Cow<'a, Newtype>
-            // - AsRef<Newtype> for Owned
-            // - AsMut<Newtype> for Owned
+            // We don't implement From<&Owned> for &Newtype or From<&mut Owned> for &mut Newtype
+            // here because both Vec and String don't implement these traits; instead they rely on
+            // the Deref, DerefMut, AsRef, and AsMut traits for the same functionality.
+
+            let mut cow_generics = generics.clone();
+            cow_generics.params.insert(0, parse_quote! { '__dizzy });
+            let (cow_impl_generics, _, _) = cow_generics.split_for_impl();
 
             let newtype_ty = quote! { #ident #ty_generics };
             let transmute_shared =
@@ -297,6 +301,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                         #name { __data: #lib::marker::PhantomData, #owned_newtype_member: owned }
                     }
                 }
+
+                impl #cow_impl_generics #lib::convert::From<&'__dizzy #name #ty_generics> for #lib::Cow<'__dizzy, #ident #ty_generics> #where_clause_cow {
+                    #[inline(always)]
+                    fn from(value: &'__dizzy #name #ty_generics) -> Self {
+                        #lib::Cow::Owned(<#ident #ty_generics as #lib::ToOwned>::to_owned(value))
+                    }
+                }
+
             }
         }
         None => quote! {},
