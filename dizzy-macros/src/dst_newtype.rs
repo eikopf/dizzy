@@ -31,9 +31,6 @@ mod keyword {
     syn::custom_keyword!(TryFrom);
 }
 
-// TODO: extract the `transmute::<&[mut] Inner, &[mut] Self>(...)` pattern (repeated ~11 times
-//   across constructors, owned type codegen, and TraitName::render_with) into a small helper that
-//   takes mutability and the two types and returns a TokenStream
 // TODO: extract owned type generation (the `owned_type` block in `expand`) into its own function
 //   to keep `expand` a clean orchestrator
 // TODO: consolidate the seven `where_clause_*` bindings in owned type codegen — they all follow
@@ -221,6 +218,13 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             // - AsRef<Newtype> for Owned
             // - AsMut<Newtype> for Owned
 
+            let newtype_ty = quote! { #ident #ty_generics };
+            let transmute_shared =
+                transmute_ref(&inner_ty, &newtype_ty, &quote! { inner_ref }, false);
+            let transmute_mut = transmute_ref(&inner_ty, &newtype_ty, &quote! { inner_mut }, true);
+            let transmute_borrowed =
+                transmute_ref(&inner_ty, &newtype_ty, &quote! { borrowed }, false);
+
             quote! {
                 #[doc = #doc_string]
                 #visibility struct #name #generics {
@@ -248,9 +252,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #[inline(always)]
                     fn deref(&self) -> &Self::Target {
                         let inner_ref: &#inner_ty = <#owned_inner_ty as #lib::ops::Deref>::deref(&self.#owned_newtype_member);
-                        // SAFETY: transmuting from &Inner to &Newtype is known to be sound, as
-                        // enforced by the #[repr(transparent)] requirement
-                        unsafe { #lib::mem::transmute::<&#inner_ty, &#ident #ty_generics>(inner_ref) }
+                        #transmute_shared
                     }
                 }
 
@@ -258,9 +260,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #[inline(always)]
                     fn deref_mut(&mut self) -> &mut Self::Target {
                         let inner_mut: &mut #inner_ty = <#owned_inner_ty as #lib::ops::DerefMut>::deref_mut(&mut self.#owned_newtype_member);
-                        // SAFETY: transmuting from &mut Inner to &mut Newtype is known to be sound, as
-                        // enforced by the #[repr(transparent)] requirement
-                        unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut #ident #ty_generics>(inner_mut) }
+                        #transmute_mut
                     }
                 }
 
@@ -268,9 +268,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #[inline(always)]
                     fn as_ref(&self) -> &#ident #ty_generics {
                         let inner_ref = <#owned_inner_ty as #lib::convert::AsRef<#inner_ty>>::as_ref(&self.#owned_newtype_member);
-                        // SAFETY: transmuting from &Inner to &Newtype is known to be sound, as
-                        // enforced by the #[repr(transparent)] requirement
-                        unsafe { #lib::mem::transmute::<&#inner_ty, &#ident #ty_generics>(inner_ref) }
+                        #transmute_shared
                     }
                 }
 
@@ -278,9 +276,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #[inline(always)]
                     fn as_mut(&mut self) -> &mut #ident #ty_generics {
                         let inner_mut = <#owned_inner_ty as #lib::convert::AsMut<#inner_ty>>::as_mut(&mut self.#owned_newtype_member);
-                        // SAFETY: transmuting from &mut Inner to &mut Newtype is known to be sound, as
-                        // enforced by the #[repr(transparent)] requirement
-                        unsafe { #lib::mem::transmute::<&mut #inner_ty, &mut #ident #ty_generics>(inner_mut) }
+                        #transmute_mut
                     }
                 }
 
@@ -288,9 +284,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #[inline(always)]
                     fn borrow(&self) -> &#ident #ty_generics {
                         let borrowed = <#owned_inner_ty as #lib::borrow::Borrow<#inner_ty>>::borrow(&self.#owned_newtype_member);
-                        // SAFETY: this is a transmute from &Inner to &Newtype, which be sound given
-                        // the enforced #[repr(transparent)] attribute on DST newtypes
-                        unsafe { #lib::mem::transmute::<&#inner_ty, &#ident #ty_generics>(borrowed) }
+                        #transmute_borrowed
                     }
                 }
 
@@ -353,6 +347,8 @@ impl ConstructorDescriptor<'_> {
             quote! {}
         };
 
+        let transmute = transmute_ref(inner_ty, &quote! { Self }, &quote! { input }, self.is_mut);
+
         let body = if self.is_unsafe {
             let debug_check = match error_ty {
                 Some(_) => quote! { debug_assert!(#invariant(input).is_ok()); },
@@ -360,30 +356,20 @@ impl ConstructorDescriptor<'_> {
             };
             quote! {
                 #debug_check
-                // SAFETY: we have enforced repr(transparent) for Self, so this transmute must
-                // be sound.
-                unsafe { #lib::mem::transmute::<&#mutability #inner_ty, &#mutability Self>(input) }
+                #transmute
             }
         } else {
             match error_ty {
                 Some(_) => quote! {
                     match #invariant(input) {
                         #lib::Err(error) => #lib::Err(error),
-                        #lib::Ok(()) => #lib::Ok({
-                            // SAFETY: we have enforced repr(transparent) for Self, so this
-                            // transmute must be sound.
-                            unsafe { #lib::mem::transmute::<&#mutability #inner_ty, &#mutability Self>(input) }
-                        }),
+                        #lib::Ok(()) => #lib::Ok({ #transmute }),
                     }
                 },
                 None => quote! {
                     match #invariant(input) {
                         false => #lib::None,
-                        true => #lib::Some({
-                            // SAFETY: we have enforced repr(transparent) for Self, so this
-                            // transmute must be sound.
-                            unsafe { #lib::mem::transmute::<&#mutability #inner_ty, &#mutability Self>(input) }
-                        }),
+                        true => #lib::Some({ #transmute }),
                     }
                 },
             }
@@ -891,24 +877,25 @@ impl TraitName {
                     None => &parse_quote! { () },
                 };
 
+                // Self is &Newtype here, so we write the transmute directly rather than calling
+                // transmute_ref
+                let transmute = {
+                    quote! {
+                        // SAFETY: this is sound because the newtype is repr(transparent) over its inner type
+                        unsafe { #lib::mem::transmute::<&#inner_ty, Self>(value) }
+                    }
+                };
+
                 let try_from_body = match error_ty {
                     Some(_) => quote! {
                         match #invariant(value) {
-                            #lib::Ok(()) => #lib::Ok({
-                                // SAFETY: the invariant holds and this type is a repr(transparent)
-                                // wrapper of the inner type
-                                unsafe { #lib::mem::transmute::<&#inner_ty, Self>(value) }
-                            }),
+                            #lib::Ok(()) => #lib::Ok({ #transmute }),
                             #lib::Err(error) => #lib::Err(error),
                         }
                     },
                     None => quote! {
                         match #invariant(value) {
-                            true => #lib::Ok({
-                                // SAFETY: the invariant holds and this type is a repr(transparent)
-                                // wrapper of the inner type
-                                unsafe { #lib::mem::transmute::<&#inner_ty, Self>(value) }
-                            }),
+                            true => #lib::Ok({ #transmute }),
                             false => #lib::Err(()),
                         }
                     },
@@ -926,6 +913,24 @@ impl TraitName {
                 }
             }
         }
+    }
+}
+
+fn transmute_ref(
+    from: &impl quote::ToTokens,
+    to: &impl quote::ToTokens,
+    expr: &impl quote::ToTokens,
+    is_mut: bool,
+) -> TokenStream {
+    let lib = lib_path();
+    let mutability = if is_mut {
+        quote! { mut }
+    } else {
+        quote! {}
+    };
+    quote! {
+        // SAFETY: this is sound because the newtype is repr(transparent) over its inner type
+        unsafe { #lib::mem::transmute::<&#mutability #from, &#mutability #to>(#expr) }
     }
 }
 
