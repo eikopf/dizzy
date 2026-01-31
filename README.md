@@ -95,6 +95,7 @@ The `getter` attribute may be set to a [function descriptor](#function-descripto
 
 ### `owned`
 The `owned` attribute may be set to a [newtype descriptor](#newtype-descriptor), in which case a single corresponding type is generated to represent the _owned_ version of the newtype. This type will have the same generic parameters and where clauses as the newtype, and implements the following traits automatically:
+- [`impl Clone for Owned`](core::clone::Clone)
 - [`impl From<&Newtype> for Owned`](core::convert::From)
 - [`impl From<&mut Newtype> for Owned`](core::convert::TryFrom)
 - [`impl Deref<Target = Newtype> for Owned`](core::ops::Deref)

@@ -33,9 +33,6 @@ mod keyword {
     syn::custom_keyword!(TryFrom);
 }
 
-// TODO: add the following automatic trait impls for Owned:
-// - impl Clone
-
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.attrs.iter().any(attr_is_repr_transparent) {
         return Err(Error::new(
@@ -301,6 +298,10 @@ impl OwnedTypeDescriptor<'_> {
             concat_predicate_if_necessary(ty, generics, where_clause.cloned(), predicate)
         };
 
+        let where_clause_clone = where_clause_with(
+            owned_inner_ty,
+            parse_quote! { #owned_inner_ty: #lib::clone::Clone },
+        );
         let where_clause_from = where_clause_with(
             owned_inner_ty,
             parse_quote! { #owned_inner_ty: for<'__dizzy> #lib::convert::From<&'__dizzy #inner_ty> },
@@ -354,6 +355,14 @@ impl OwnedTypeDescriptor<'_> {
             #visibility struct #name #generics {
                 __data: #lib::marker::PhantomData<#phantom_ty_param>,
                 #owned_newtype_member: #owned_inner_ty,
+            }
+
+            impl #impl_generics #lib::clone::Clone for #name #ty_generics #where_clause_clone {
+                #[inline(always)]
+                fn clone(&self) -> Self {
+                    let cloned = <#owned_inner_ty as #lib::clone::Clone>::clone(&self.#owned_newtype_member);
+                    Self { __data: #lib::marker::PhantomData, #owned_newtype_member: cloned }
+                }
             }
 
             impl #impl_generics #lib::convert::From<& #ident #ty_generics> for #name #ty_generics #where_clause_from {
