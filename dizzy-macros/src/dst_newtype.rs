@@ -31,11 +31,6 @@ mod keyword {
     syn::custom_keyword!(TryFrom);
 }
 
-// TODO: extract owned type generation (the `owned_type` block in `expand`) into its own function
-//   to keep `expand` a clean orchestrator
-// TODO: consolidate the seven `where_clause_*` bindings in owned type codegen — they all follow
-//   `concat_predicate(where_clause.cloned(), parse_quote!{...})` and could be a closure or mapped
-//   from a list of predicates
 // TODO: wire `type_may_be_generic` into trait-bound culling or remove it to avoid dead code
 // TODO: replace `_ => unimplemented!()` in `type_may_be_generic` with `_ => true` for robustness
 //   against new `Type` variants
@@ -59,9 +54,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         ));
     }
 
-    let lib = lib_path();
     let ident = &input.ident;
-    let generics = &input.generics;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let member = NewtypeMember::try_from(&input.data)?;
     let NewtypeMember {
@@ -162,157 +155,19 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         .collect::<Vec<_>>();
 
     // OWNED TYPE
-    let owned_type = match opts.owned.clone() {
-        Some(NewtypeDescriptor {
-            visibility,
-            ident: name,
-            paren_token: _,
-            inner: owned_inner_ty,
-        }) => {
-            let owned_newtype_member: Ident = parse_quote! { __dizzy_owned_inner };
-            let doc_string = format!("An owned [`{}`]", ident);
-
-            let phantom_ty_param = make_phantom_type(generics);
-
-            let where_clause_from = concat_predicate(
-                where_clause.cloned(),
-                parse_quote! { #owned_inner_ty: for<'__dizzy> #lib::convert::From<&'__dizzy #inner_ty> },
-            );
-
-            let where_clause_deref = concat_predicate(
-                where_clause.cloned(),
-                parse_quote! { #owned_inner_ty: #lib::ops::Deref<Target = #inner_ty> },
-            );
-
-            let where_clause_deref_mut = concat_predicate(
-                Some(where_clause_deref.clone()),
-                parse_quote! { #owned_inner_ty: #lib::ops::DerefMut },
-            );
-
-            let where_clause_as_ref = concat_predicate(
-                where_clause.cloned(),
-                parse_quote! { #owned_inner_ty: #lib::convert::AsRef<#inner_ty> },
-            );
-
-            let where_clause_as_mut = concat_predicate(
-                where_clause.cloned(),
-                parse_quote! { #owned_inner_ty: #lib::convert::AsMut<#inner_ty> },
-            );
-
-            let where_clause_borrow = concat_predicate(
-                where_clause.cloned(),
-                parse_quote! { #owned_inner_ty: #lib::borrow::Borrow<#inner_ty> },
-            );
-
-            let where_clause_to_owned = concat_predicate(
-                where_clause.cloned(),
-                parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> },
-            );
-
-            let where_clause_cow = concat_predicate(
-                where_clause.cloned(),
-                parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> },
-            );
-
-            // We don't implement From<&Owned> for &Newtype or From<&mut Owned> for &mut Newtype
-            // here because both Vec and String don't implement these traits; instead they rely on
-            // the Deref, DerefMut, AsRef, and AsMut traits for the same functionality.
-
-            let mut cow_generics = generics.clone();
-            cow_generics.params.insert(0, parse_quote! { '__dizzy });
-            let (cow_impl_generics, _, _) = cow_generics.split_for_impl();
-
-            let newtype_ty = quote! { #ident #ty_generics };
-            let transmute_shared =
-                transmute_ref(&inner_ty, &newtype_ty, &quote! { inner_ref }, false);
-            let transmute_mut = transmute_ref(&inner_ty, &newtype_ty, &quote! { inner_mut }, true);
-            let transmute_borrowed =
-                transmute_ref(&inner_ty, &newtype_ty, &quote! { borrowed }, false);
-
-            quote! {
-                #[doc = #doc_string]
-                #visibility struct #name #generics {
-                    __data: #lib::marker::PhantomData<#phantom_ty_param>,
-                    #owned_newtype_member: #owned_inner_ty,
-                }
-
-                impl #impl_generics #lib::convert::From<& #ident #ty_generics> for #name #ty_generics #where_clause_from {
-                    fn from(value: & #ident #ty_generics) -> Self {
-                        let inner = <#owned_inner_ty as #lib::convert::From<& #inner_ty>>::from(&value.#newtype_member);
-                        Self { __data: #lib::marker::PhantomData, #owned_newtype_member: inner }
-                    }
-                }
-
-                impl #impl_generics #lib::convert::From<&mut #ident #ty_generics> for #name #ty_generics #where_clause_from {
-                    fn from(value: &mut #ident #ty_generics) -> Self {
-                        let inner = <#owned_inner_ty as #lib::convert::From<& #inner_ty>>::from(&value.#newtype_member);
-                        Self { __data: #lib::marker::PhantomData, #owned_newtype_member: inner }
-                    }
-                }
-
-                impl #impl_generics #lib::ops::Deref for #name #ty_generics #where_clause_deref {
-                    type Target = #ident #ty_generics;
-
-                    #[inline(always)]
-                    fn deref(&self) -> &Self::Target {
-                        let inner_ref: &#inner_ty = <#owned_inner_ty as #lib::ops::Deref>::deref(&self.#owned_newtype_member);
-                        #transmute_shared
-                    }
-                }
-
-                impl #impl_generics #lib::ops::DerefMut for #name #ty_generics #where_clause_deref_mut {
-                    #[inline(always)]
-                    fn deref_mut(&mut self) -> &mut Self::Target {
-                        let inner_mut: &mut #inner_ty = <#owned_inner_ty as #lib::ops::DerefMut>::deref_mut(&mut self.#owned_newtype_member);
-                        #transmute_mut
-                    }
-                }
-
-                impl #impl_generics #lib::convert::AsRef<#ident #ty_generics> for #name #ty_generics #where_clause_as_ref {
-                    #[inline(always)]
-                    fn as_ref(&self) -> &#ident #ty_generics {
-                        let inner_ref = <#owned_inner_ty as #lib::convert::AsRef<#inner_ty>>::as_ref(&self.#owned_newtype_member);
-                        #transmute_shared
-                    }
-                }
-
-                impl #impl_generics #lib::convert::AsMut<#ident #ty_generics> for #name #ty_generics #where_clause_as_mut {
-                    #[inline(always)]
-                    fn as_mut(&mut self) -> &mut #ident #ty_generics {
-                        let inner_mut = <#owned_inner_ty as #lib::convert::AsMut<#inner_ty>>::as_mut(&mut self.#owned_newtype_member);
-                        #transmute_mut
-                    }
-                }
-
-                impl #impl_generics #lib::borrow::Borrow<#ident #ty_generics> for #name #ty_generics #where_clause_borrow {
-                    #[inline(always)]
-                    fn borrow(&self) -> &#ident #ty_generics {
-                        let borrowed = <#owned_inner_ty as #lib::borrow::Borrow<#inner_ty>>::borrow(&self.#owned_newtype_member);
-                        #transmute_borrowed
-                    }
-                }
-
-                impl #impl_generics #lib::ToOwned for #ident #ty_generics #where_clause_to_owned {
-                    type Owned = #name #ty_generics;
-
-                    #[inline(always)]
-                    fn to_owned(&self) -> Self::Owned {
-                        let owned = <#inner_ty as #lib::ToOwned>::to_owned(&self.#newtype_member);
-                        #name { __data: #lib::marker::PhantomData, #owned_newtype_member: owned }
-                    }
-                }
-
-                impl #cow_impl_generics #lib::convert::From<&'__dizzy #name #ty_generics> for #lib::Cow<'__dizzy, #ident #ty_generics> #where_clause_cow {
-                    #[inline(always)]
-                    fn from(value: &'__dizzy #name #ty_generics) -> Self {
-                        #lib::Cow::Owned(<#ident #ty_generics as #lib::ToOwned>::to_owned(value))
-                    }
-                }
-
+    let owned_type = opts
+        .owned
+        .as_ref()
+        .map(|descriptor| {
+            OwnedTypeDescriptor {
+                newtype_ident: ident,
+                generics: &input.generics,
+                member: &member,
+                descriptor,
             }
-        }
-        None => quote! {},
-    };
+            .render()
+        })
+        .unwrap_or_default();
 
     // RESULT
 
@@ -406,6 +261,155 @@ impl ConstructorDescriptor<'_> {
             impl #impl_generics #ident #ty_generics #where_clause {
                 #visibility #constness #unsafe_token fn #name (input: &#mutability #inner_ty) -> #return_ty {
                     #body
+                }
+            }
+        }
+    }
+}
+
+/// The data needed to generate an owned counterpart for a DST newtype.
+struct OwnedTypeDescriptor<'a> {
+    newtype_ident: &'a Ident,
+    generics: &'a Generics,
+    member: &'a NewtypeMember,
+    descriptor: &'a NewtypeDescriptor,
+}
+
+impl OwnedTypeDescriptor<'_> {
+    fn render(&self) -> TokenStream {
+        let lib = lib_path();
+        let generics = self.generics;
+        let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+        let ident = self.newtype_ident;
+        let NewtypeMember {
+            member: newtype_member,
+            ty: inner_ty,
+        } = self.member;
+        let NewtypeDescriptor {
+            visibility,
+            ident: name,
+            paren_token: _,
+            inner: owned_inner_ty,
+        } = self.descriptor;
+
+        let owned_newtype_member: Ident = parse_quote! { __dizzy_owned_inner };
+        let doc_string = format!("An owned [`{}`]", ident);
+
+        let phantom_ty_param = make_phantom_type(self.generics);
+
+        let where_clause_with = |predicate| concat_predicate(where_clause.cloned(), predicate);
+
+        let where_clause_from = where_clause_with(
+            parse_quote! { #owned_inner_ty: for<'__dizzy> #lib::convert::From<&'__dizzy #inner_ty> },
+        );
+        let where_clause_deref = where_clause_with(
+            parse_quote! { #owned_inner_ty: #lib::ops::Deref<Target = #inner_ty> },
+        );
+        let where_clause_deref_mut = concat_predicate(
+            Some(where_clause_deref.clone()),
+            parse_quote! { #owned_inner_ty: #lib::ops::DerefMut },
+        );
+        let where_clause_as_ref =
+            where_clause_with(parse_quote! { #owned_inner_ty: #lib::convert::AsRef<#inner_ty> });
+        let where_clause_as_mut =
+            where_clause_with(parse_quote! { #owned_inner_ty: #lib::convert::AsMut<#inner_ty> });
+        let where_clause_borrow =
+            where_clause_with(parse_quote! { #owned_inner_ty: #lib::borrow::Borrow<#inner_ty> });
+        let where_clause_to_owned =
+            where_clause_with(parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> });
+        let where_clause_cow =
+            where_clause_with(parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> });
+
+        // We don't implement From<&Owned> for &Newtype or From<&mut Owned> for &mut Newtype
+        // here because both Vec and String don't implement these traits; instead they rely on
+        // the Deref, DerefMut, AsRef, and AsMut traits for the same functionality.
+
+        let mut cow_generics = self.generics.clone();
+        cow_generics.params.insert(0, parse_quote! { '__dizzy });
+        let (cow_impl_generics, _, _) = cow_generics.split_for_impl();
+
+        let newtype_ty = quote! { #ident #ty_generics };
+        let transmute_shared = transmute_ref(&inner_ty, &newtype_ty, &quote! { inner_ref }, false);
+        let transmute_mut = transmute_ref(&inner_ty, &newtype_ty, &quote! { inner_mut }, true);
+        let transmute_borrowed = transmute_ref(&inner_ty, &newtype_ty, &quote! { borrowed }, false);
+
+        quote! {
+            #[doc = #doc_string]
+            #visibility struct #name #generics {
+                __data: #lib::marker::PhantomData<#phantom_ty_param>,
+                #owned_newtype_member: #owned_inner_ty,
+            }
+
+            impl #impl_generics #lib::convert::From<& #ident #ty_generics> for #name #ty_generics #where_clause_from {
+                fn from(value: & #ident #ty_generics) -> Self {
+                    let inner = <#owned_inner_ty as #lib::convert::From<& #inner_ty>>::from(&value.#newtype_member);
+                    Self { __data: #lib::marker::PhantomData, #owned_newtype_member: inner }
+                }
+            }
+
+            impl #impl_generics #lib::convert::From<&mut #ident #ty_generics> for #name #ty_generics #where_clause_from {
+                fn from(value: &mut #ident #ty_generics) -> Self {
+                    let inner = <#owned_inner_ty as #lib::convert::From<& #inner_ty>>::from(&value.#newtype_member);
+                    Self { __data: #lib::marker::PhantomData, #owned_newtype_member: inner }
+                }
+            }
+
+            impl #impl_generics #lib::ops::Deref for #name #ty_generics #where_clause_deref {
+                type Target = #ident #ty_generics;
+
+                #[inline(always)]
+                fn deref(&self) -> &Self::Target {
+                    let inner_ref: &#inner_ty = <#owned_inner_ty as #lib::ops::Deref>::deref(&self.#owned_newtype_member);
+                    #transmute_shared
+                }
+            }
+
+            impl #impl_generics #lib::ops::DerefMut for #name #ty_generics #where_clause_deref_mut {
+                #[inline(always)]
+                fn deref_mut(&mut self) -> &mut Self::Target {
+                    let inner_mut: &mut #inner_ty = <#owned_inner_ty as #lib::ops::DerefMut>::deref_mut(&mut self.#owned_newtype_member);
+                    #transmute_mut
+                }
+            }
+
+            impl #impl_generics #lib::convert::AsRef<#ident #ty_generics> for #name #ty_generics #where_clause_as_ref {
+                #[inline(always)]
+                fn as_ref(&self) -> &#ident #ty_generics {
+                    let inner_ref = <#owned_inner_ty as #lib::convert::AsRef<#inner_ty>>::as_ref(&self.#owned_newtype_member);
+                    #transmute_shared
+                }
+            }
+
+            impl #impl_generics #lib::convert::AsMut<#ident #ty_generics> for #name #ty_generics #where_clause_as_mut {
+                #[inline(always)]
+                fn as_mut(&mut self) -> &mut #ident #ty_generics {
+                    let inner_mut = <#owned_inner_ty as #lib::convert::AsMut<#inner_ty>>::as_mut(&mut self.#owned_newtype_member);
+                    #transmute_mut
+                }
+            }
+
+            impl #impl_generics #lib::borrow::Borrow<#ident #ty_generics> for #name #ty_generics #where_clause_borrow {
+                #[inline(always)]
+                fn borrow(&self) -> &#ident #ty_generics {
+                    let borrowed = <#owned_inner_ty as #lib::borrow::Borrow<#inner_ty>>::borrow(&self.#owned_newtype_member);
+                    #transmute_borrowed
+                }
+            }
+
+            impl #impl_generics #lib::ToOwned for #ident #ty_generics #where_clause_to_owned {
+                type Owned = #name #ty_generics;
+
+                #[inline(always)]
+                fn to_owned(&self) -> Self::Owned {
+                    let owned = <#inner_ty as #lib::ToOwned>::to_owned(&self.#newtype_member);
+                    #name { __data: #lib::marker::PhantomData, #owned_newtype_member: owned }
+                }
+            }
+
+            impl #cow_impl_generics #lib::convert::From<&'__dizzy #name #ty_generics> for #lib::Cow<'__dizzy, #ident #ty_generics> #where_clause_cow {
+                #[inline(always)]
+                fn from(value: &'__dizzy #name #ty_generics) -> Self {
+                    #lib::Cow::Owned(<#ident #ty_generics as #lib::ToOwned>::to_owned(value))
                 }
             }
         }
