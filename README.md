@@ -93,6 +93,18 @@ The `unsafe_constructor_mut` has the same syntax as `unsafe_constructor`, with t
 ### `getter`
 The `getter` attribute may be set to a [function descriptor](#function-descriptor), in which case a single corresponding method is generated with the signature `(&Self) -> &Inner`. This method simply returns a reference to the underlying value of the inner type.
 
+### `owned`
+The `owned` attribute may be set to a [newtype descriptor](#newtype-descriptor), in which case a single corresponding type is generated to represent the _owned_ version of the newtype. This type will have the same generic parameters and where clauses as the newtype, and implements the following traits automatically:
+- [`impl From<&Newtype> for Owned`](core::convert::From)
+- [`impl From<&mut Newtype> for Owned`](core::convert::TryFrom)
+- [`impl Deref<Target = Newtype> for Owned`](core::ops::Deref)
+- [`impl DerefMut for Owned`](core::ops::DerefMut)
+- [`impl AsRef<Newtype> for Owned`](core::convert::AsRef)
+- [`impl AsMut<Newtype> for Owned`](core::convert::AsMut)
+- [`impl Borrow<Newtype> for Owned`](core::borrow::Borrow)
+- [`impl ToOwned<Owned = Owned> for Newtype`](std::borrow::ToOwned)
+- [`impl From<&'a Newtype> for Cow<'a, Newtype>`](std::borrow::Cow)
+
 ### `derive`
 The `derive` attribute takes the form `derive(<ident> (, <ident>)*)`, in which each identifier corresponds to a trait implementation. The valid identifiers are as follows:
 - `CloneBoxed` will generate a `Clone` implementation for `Box<Self>` by calling `<Box<Inner> as From<&Inner>>::from` and converting the resulting `Box<Inner>` into a `Box<Self>`. It introduces an additional `Box<Inner>: for<'a> From<&'a Inner>` bound on the resulting implementation.
@@ -107,13 +119,23 @@ The `derive` attribute takes the form `derive(<ident> (, <ident>)*)`, in which e
 Some attributes use custom syntax, which is described here. If a syntax term is not defined here, it is conventional Rust syntax and will be defined in [the Rust Reference](https://doc.rust-lang.org/stable/reference/).
 
 ### Function Descriptor
-A _function descriptor_ describes the interface of a function without making reference to its parameters or return type. It has the following EBNF syntax grammar:
+A _function descriptor_ describes the interface of a function without making reference to its parameters or return type. It has the following EBNF grammar:
 
 ```custom,{class=ebnf}
 function descriptor = [ visibility ], [ constness ], identifier ;
 constness = "const" ;
-visibility = ? The Rust Reference §12.6 ?;
-identifier = ? The Rust Reference §2.3  ?;
+visibility = ? The Rust Reference §12.6 ? ;
+identifier = ? The Rust Reference §2.3  ? ;
+```
+
+### Newtype Descriptor
+A _newtype descriptor_ describes the interface of a newtype wrapping some inner type without making reference to its parameters. It has the following EBNF grammar:
+
+```custom,{class=ebnf}
+newtype descriptor = [ visibility ], identifier, "(", type, ")" ;
+visibility = ? The Rust Reference §12.6 ? ;
+identifier = ? The Rust Reference §2.3  ? ;
+type       = ? The Rust Reference §10.1 ? ;
 ```
 
 ## Mutability
