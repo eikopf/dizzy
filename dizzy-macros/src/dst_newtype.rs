@@ -1033,7 +1033,7 @@ impl TraitName {
         let (impl_generics, ty_generics, where_clause) = descriptor.generics.split_for_impl();
 
         let newtype_ident = &descriptor.newtype_ident;
-        let newtype_member = &descriptor.member.member;
+        let _newtype_member = &descriptor.member.member;
         let inner_ty = &descriptor.member.ty;
 
         let owned_name = &descriptor.descriptor.ident;
@@ -1046,7 +1046,7 @@ impl TraitName {
                     inner_ty,
                     descriptor.generics,
                     where_clause.cloned(),
-                    parse_quote! { #inner_ty: #lib::fmt::Debug },
+                    parse_quote! { #newtype_ident #ty_generics: #lib::fmt::Debug },
                 );
 
                 let where_clause = concat_predicate_if_necessary(
@@ -1061,7 +1061,7 @@ impl TraitName {
                         #[inline(always)]
                         fn fmt(&self, f: &mut #lib::fmt::Formatter<'_>) -> #lib::Result<(), #lib::fmt::Error> {
                             let inner_deref = <#owned_name #ty_generics as #lib::ops::Deref>::deref(self);
-                            <#inner_ty as #lib::fmt::Debug>::fmt(&inner_deref.#newtype_member, f)
+                            <#newtype_ident #ty_generics as #lib::fmt::Debug>::fmt(&inner_deref, f)
                         }
                     }
                 }
