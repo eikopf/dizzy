@@ -1,9 +1,9 @@
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use quote::{quote, quote_spanned};
 use syn::{
-    Attribute, Data, DeriveInput, Error, Expr, GenericArgument, Generics, Ident, Index, Member,
-    Path, PathArguments, ReturnType, Token, Type, TypeTuple, Visibility, WhereClause,
-    WherePredicate, parenthesized,
+    Attribute, Data, DeriveInput, Error, Expr, ExprPath, GenericArgument, Generics, Ident, Index,
+    Member, Path, PathArguments, ReturnType, Token, Type, Visibility, WhereClause, WherePredicate,
+    parenthesized,
     parse::{Parse, ParseStream},
     parse_quote,
     punctuated::Punctuated,
@@ -54,8 +54,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut dizzy_args = Vec::new();
     for attr in input.attrs {
         if attr.path().is_ident("dizzy") {
-            let args =
-                attr.parse_args_with(Punctuated::<Arg, Token![,]>::parse_separated_nonempty)?;
+            let args = attr.parse_args_with(Punctuated::<Arg, Token![,]>::parse_terminated)?;
 
             dizzy_args.extend(args)
         }
@@ -65,6 +64,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let invariant = opts
         .invariant
         .ok_or_else(|| Error::new(ident.span(), "missing dizzy `invariant` attribute"))?;
+    let invariant = resolve_self(invariant, ident, &input.generics);
     let lib = lib_path(opts.crate_path.as_ref());
 
     // UNSIZED CHECK
@@ -75,7 +75,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let unsized_check = quote_spanned! {inner_ty.span()=>
         const _: () = {
             #[allow(dead_code)]
-            fn check #impl_generics () #where_clause {
+            // the unused parameter makes the implied bounds of the newtype available
+            fn check #impl_generics (_: &#ident #ty_generics) #where_clause {
                 <#inner_ty as #lib::FinalFieldMustBeUnsized<_>>::check()
             }
         };
@@ -231,7 +232,7 @@ struct ConstructorDescriptor<'a> {
     inner_ty: &'a Type,
     fn_descriptor: &'a FnDescriptor,
     error_ty: Option<&'a Type>,
-    invariant: &'a Path,
+    invariant: &'a ExprPath,
     is_mut: bool,
     is_unsafe: bool,
 }
@@ -251,10 +252,18 @@ impl ConstructorDescriptor<'_> {
             ident: name,
         } = self.fn_descriptor;
 
-        let mutability = if self.is_mut {
-            quote! { mut }
-        } else {
-            quote! {}
+        // a named lifetime would appear in the documentation of the generated method, so it's only
+        // used if the lifetime of the output can't be elided
+        let (lifetime_generics, lifetime) = match contains_lifetime(quote! { #inner_ty }) {
+            true => (quote! { <'__dizzy> }, quote! { '__dizzy }),
+            false => (quote! {}, quote! {}),
+        };
+
+        // mutable inputs are explicitly reborrowed because the invariant might be generic over the
+        // type of its parameter, in which case the input would be moved
+        let (mutability, invariant_input) = match self.is_mut {
+            true => (quote! { mut }, quote! { &*input }),
+            false => (quote! {}, quote! { input }),
         };
 
         let transmute = transmute_ref(
@@ -267,8 +276,8 @@ impl ConstructorDescriptor<'_> {
 
         let body = if self.is_unsafe {
             let debug_check = match error_ty {
-                Some(_) => quote! { debug_assert!(#invariant(input).is_ok()); },
-                None => quote! { debug_assert!(#invariant(input)); },
+                Some(_) => quote! { #lib::debug_assert!(#invariant(#invariant_input).is_ok()); },
+                None => quote! { #lib::debug_assert!(#invariant(#invariant_input)); },
             };
             quote! {
                 #debug_check
@@ -277,13 +286,13 @@ impl ConstructorDescriptor<'_> {
         } else {
             match error_ty {
                 Some(_) => quote! {
-                    match #invariant(input) {
+                    match #invariant(#invariant_input) {
                         #lib::Err(error) => #lib::Err(error),
                         #lib::Ok(()) => #lib::Ok({ #transmute }),
                     }
                 },
                 None => quote! {
-                    match #invariant(input) {
+                    match #invariant(#invariant_input) {
                         false => #lib::None,
                         true => #lib::Some({ #transmute }),
                     }
@@ -298,11 +307,11 @@ impl ConstructorDescriptor<'_> {
         };
 
         let return_ty = if self.is_unsafe {
-            quote! { &#mutability Self }
+            quote! { &#lifetime #mutability Self }
         } else {
             match error_ty {
-                Some(error_ty) => quote! { #lib::Result<&#mutability Self, #error_ty> },
-                None => quote! { #lib::Option<&#mutability Self> },
+                Some(error_ty) => quote! { #lib::Result<&#lifetime #mutability Self, #error_ty> },
+                None => quote! { #lib::Option<&#lifetime #mutability Self> },
             }
         };
 
@@ -310,7 +319,7 @@ impl ConstructorDescriptor<'_> {
             impl #impl_generics #ident #ty_generics #where_clause {
                 #(#attrs)*
                 #[allow(unreachable_code)] // reachable only if the error type is inhabited
-                #visibility #constness #unsafe_token fn #name (input: &#mutability #inner_ty) -> #return_ty {
+                #visibility #constness #unsafe_token fn #name #lifetime_generics (input: &#lifetime #mutability #inner_ty) -> #return_ty {
                     #body
                 }
             }
@@ -346,7 +355,6 @@ impl OwnedTypeDescriptor<'_> {
         } = self.descriptor;
 
         let owned_newtype_member = owned_newtype_member();
-        let phantom_ty_param = make_phantom_type(lib, self.generics);
 
         let where_clause_with = |ty, predicate| {
             concat_predicate_if_necessary(ty, generics, where_clause.cloned(), predicate)
@@ -364,20 +372,21 @@ impl OwnedTypeDescriptor<'_> {
             owned_inner_ty,
             parse_quote! { #owned_inner_ty: #lib::ops::Deref<Target = #inner_ty> },
         );
-        let where_clause_deref_mut = concat_predicate_if_necessary(
-            owned_inner_ty,
-            generics,
+        // `OwnedInner` might not implement `DerefMut` or `AsMut<Inner>` (e.g. `CString` or `PathBuf`),
+        // so these bounds use `for<'__dizzy>` to prevent the compiler from immediately rejecting
+        // them, and are never elided.
+        let where_clause_deref_mut = Some(concat_predicate(
             where_clause_deref.clone(),
-            parse_quote! { #owned_inner_ty: #lib::ops::DerefMut },
-        );
+            parse_quote! { for<'__dizzy> #owned_inner_ty: #lib::ops::DerefMut<Target = #inner_ty> },
+        ));
         let where_clause_as_ref = where_clause_with(
             owned_inner_ty,
             parse_quote! { #owned_inner_ty: #lib::convert::AsRef<#inner_ty> },
         );
-        let where_clause_as_mut = where_clause_with(
-            owned_inner_ty,
-            parse_quote! { #owned_inner_ty: #lib::convert::AsMut<#inner_ty> },
-        );
+        let where_clause_as_mut = Some(concat_predicate(
+            where_clause.cloned(),
+            parse_quote! { for<'__dizzy> #owned_inner_ty: #lib::convert::AsMut<#inner_ty> },
+        ));
         let where_clause_borrow = where_clause_with(
             owned_inner_ty,
             parse_quote! { #owned_inner_ty: #lib::borrow::Borrow<#inner_ty> },
@@ -408,7 +417,8 @@ impl OwnedTypeDescriptor<'_> {
         quote! {
             #(#attrs)*
             #visibility struct #name #generics #where_clause {
-                __data: #lib::marker::PhantomData<#phantom_ty_param>,
+                // this uses every generic parameter, and implies the same outlives bounds as the newtype
+                __data: #lib::marker::PhantomData<#ident #ty_generics>,
                 #owned_newtype_member: #owned_inner_ty,
             }
 
@@ -508,7 +518,7 @@ impl OwnedTypeDescriptor<'_> {
     fn render_constructor(
         &self,
         fn_descriptor: &FnDescriptor,
-        invariant: &Path,
+        invariant: &ExprPath,
         error_ty: Option<&Type>,
     ) -> TokenStream {
         let lib = self.lib;
@@ -1051,7 +1061,7 @@ impl TraitName {
         lib: &Path,
         def_name: Ident,
         generics: &Generics,
-        invariant: &Path,
+        invariant: &ExprPath,
         member: &NewtypeMember,
         error_ty: Option<&Type>,
     ) -> TokenStream {
@@ -1206,13 +1216,13 @@ impl TraitName {
 
                 let try_from_mut_body = match error_ty {
                     Some(_) => quote! {
-                        match #invariant(value) {
+                        match #invariant(&*value) {
                             #lib::Ok(()) => #lib::Ok({ #transmute_mut }),
                             #lib::Err(error) => #lib::Err(error),
                         }
                     },
                     None => quote! {
-                        match #invariant(value) {
+                        match #invariant(&*value) {
                             true => #lib::Ok({ #transmute_mut }),
                             false => #lib::Err(()),
                         }
@@ -1411,7 +1421,9 @@ fn type_may_be_generic(ty: &Type, generics: &Generics) -> bool {
                         }
                     })
         }
-        Type::Array(ty) => type_may_be_generic(&ty.elem, generics),
+        Type::Array(ty) => {
+            type_may_be_generic(&ty.elem, generics) || !matches!(ty.len, Expr::Lit(_))
+        }
         Type::BareFn(ty) => {
             let ret_ty_is_generic = match &ty.output {
                 ReturnType::Default => false,
@@ -1440,30 +1452,6 @@ fn type_may_be_generic(ty: &Type, generics: &Generics) -> bool {
         // any unknown type is treated as potentially generic
         _ => true,
     }
-}
-
-/// Converts a list of generic parameters into a single type that can be used as the parameter type
-/// for [`PhantomData`](std::marker::PhantomData).
-fn make_phantom_type(lib: &Path, generics: &Generics) -> Type {
-    let mut tuple: TypeTuple = parse_quote! { () };
-
-    // every type parameter is wrapped in its own `PhantomData`, since it may be `?Sized`
-    for type_param in generics.type_params() {
-        let ident = &type_param.ident;
-        tuple
-            .elems
-            .push(parse_quote! { #lib::marker::PhantomData<#ident> });
-    }
-
-    // const parameters are omitted, since they don't need to be used
-
-    // each lifetime parameter is encoded as a reference `&{lifetime} ()` and appended
-    for lifetime_param in generics.lifetimes() {
-        let lifetime = &lifetime_param.lifetime;
-        tuple.elems.push(parse_quote! { &#lifetime () });
-    }
-
-    Type::Tuple(tuple)
 }
 
 /// Appends a predicate to the given clause if the given type may be generic.
@@ -1508,6 +1496,27 @@ fn lib_path(crate_path: Option<&Path>) -> Path {
     }
 }
 
+/// Replaces a leading `Self` segment with the newtype, since `Self` refers to other types in some of
+/// the generated implementations.
+fn resolve_self(path: Path, ident: &Ident, generics: &Generics) -> ExprPath {
+    if path.leading_colon.is_none() && path.segments.len() > 1 && path.segments[0].ident == "Self" {
+        let (_, ty_generics, _) = generics.split_for_impl();
+        let segments = path.segments.iter().skip(1);
+        parse_quote! { <#ident #ty_generics> #(::#segments)* }
+    } else {
+        parse_quote! { #path }
+    }
+}
+
+/// Returns `true` iff the given tokens contain a lifetime.
+fn contains_lifetime(tokens: TokenStream) -> bool {
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Group(group) => contains_lifetime(group.stream()),
+        TokenTree::Punct(punct) => punct.as_char() == '\'',
+        _ => false,
+    })
+}
+
 /// Returns the given generics with an additional `'__dizzy` lifetime parameter.
 ///
 /// Impls that convert between references must use this lifetime for both, because two elided
@@ -1526,6 +1535,7 @@ fn attr_is_repr_transparent(input: &Attribute) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use syn::parse_quote;
 
     fn generics_with_t() -> Generics {
@@ -1685,5 +1695,70 @@ mod tests {
         check(parse_quote! { str }, &g, false);
         check(parse_quote! { T }, &g, false);
         check(parse_quote! { Vec<u8> }, &g, false);
+    }
+
+    /// Generates types in which `T` and `N` only occur as generic parameters, and `'a` only as a
+    /// lifetime.
+    fn any_type() -> impl Strategy<Value = String> {
+        let leaf = prop::sample::select(vec![
+            "T",
+            "T::Item",
+            "Foo<N>",
+            "Foo<{ N }>",
+            "Foo<4>",
+            "Foo<'a>",
+            "u8",
+            "std::string::String",
+            "!",
+            "()",
+        ])
+        .prop_map(String::from);
+
+        leaf.prop_recursive(4, 16, 2, |inner| {
+            let templates = vec![
+                "[$]",
+                "[$; 4]",
+                "[$; N]",
+                "&$",
+                "&'a mut $",
+                "*const $",
+                "($)",
+                "($, $)",
+                "Vec<$>",
+                "std::collections::HashMap<$, $>",
+                "Foo::<$>::Bar",
+                "fn($) -> $",
+                "fn($)",
+                "<$ as Iterator>::Item",
+                "<u8 as Into<$>>::Item",
+                "Foo<'a, $>",
+            ];
+            let template = prop::sample::select(templates);
+            (template, inner.clone(), inner).prop_map(|(template, first, second)| {
+                template.replacen('$', &first, 1).replacen('$', &second, 1)
+            })
+        })
+    }
+
+    fn mentions(source: &str, name: &str) -> bool {
+        source
+            .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+            .any(|word| word == name)
+    }
+
+    proptest! {
+        #[test]
+        fn types_are_generic_iff_they_mention_a_parameter(source in any_type()) {
+            let generics: Generics = parse_quote! { <'a, T, const N: usize> };
+            let ty: Type = syn::parse_str(&source).unwrap();
+            let expected = mentions(&source, "T") || mentions(&source, "N");
+            prop_assert_eq!(type_may_be_generic(&ty, &generics), expected);
+        }
+
+        #[test]
+        fn lifetimes_are_found_at_any_depth(source in any_type()) {
+            let ty: Type = syn::parse_str(&source).unwrap();
+            prop_assert_eq!(contains_lifetime(quote! { #ty }), mentions(&source, "'a"));
+        }
     }
 }

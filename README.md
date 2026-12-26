@@ -94,14 +94,14 @@ The `unsafe_constructor_mut` has the same syntax as `unsafe_constructor`, with t
 The `getter` attribute may be set to a [function descriptor](#function-descriptor), in which case a single corresponding method is generated with the signature `(&Self) -> &Inner`. This method simply returns a reference to the underlying value of the inner type.
 
 ### `owned`
-The `owned` attribute may be set to a [newtype descriptor](#newtype-descriptor), in which case a single corresponding type is generated to represent the _owned_ version of the newtype. This type will have the same generic parameters and where clauses as the newtype, and implements the following traits automatically:
+The `owned` attribute may be set to a [newtype descriptor](#newtype-descriptor), in which case a single corresponding type is generated to represent the _owned_ version of the newtype. This type will have the same generic parameters and where clauses as the newtype, and implements the following traits automatically (where `Inner` and `OwnedInner` are the inner types of the newtype and the owned type respectively):
 - [`impl Clone for Owned`](core::clone::Clone)
 - [`impl From<&Newtype> for Owned`](core::convert::From)
 - [`impl From<&mut Newtype> for Owned`](core::convert::From)
 - [`impl Deref<Target = Newtype> for Owned`](core::ops::Deref)
-- [`impl DerefMut for Owned`](core::ops::DerefMut)
+- [`impl DerefMut for Owned`](core::ops::DerefMut), if `OwnedInner: DerefMut`
 - [`impl AsRef<Newtype> for Owned`](core::convert::AsRef)
-- [`impl AsMut<Newtype> for Owned`](core::convert::AsMut)
+- [`impl AsMut<Newtype> for Owned`](core::convert::AsMut), if `OwnedInner: AsMut<Inner>`
 - [`impl Borrow<Newtype> for Owned`](core::borrow::Borrow)
 - [`impl ToOwned<Owned = Owned> for Newtype`](std::borrow::ToOwned)
 - [`impl From<&'a Newtype> for Cow<'a, Newtype>`](std::borrow::Cow)
@@ -161,6 +161,9 @@ visibility      = ? The Rust Reference §12.6 ? ;
 identifier      = ? The Rust Reference §2.3  ? ;
 type            = ? The Rust Reference §10.1 ? ;
 ```
+
+## Limitations
+If the inner type is itself a type parameter, as in `struct Newtype<T: ?Sized>(T)`, then the `owned` attribute and the `TryFrom` and `Into` derives will generate code which doesn't compile. In the latter case this is because the generated implementations would violate Rust's coherence rules.
 
 ## Mutability
 In general, it is unsound to provide (safe) mutable access to the inner value of a newtype. As a simple example, consider the `AsciiStr` type defined above: if you had mutable access to the underlying `str` then you could very easily replace one of the bytes of the string with a byte outside the ASCII range. For this reason, `dizzy` does not provide facilities for automatically generating mutable getters[^mutable-constructors-are-allowed] or implementing the [`DerefMut`](core::ops::DerefMut) trait, among other potentially unsound operations.

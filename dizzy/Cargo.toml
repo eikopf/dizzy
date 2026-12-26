@@ -17,6 +17,9 @@ std = ["alloc"]
 [dependencies]
 dizzy-macros = { version = "=0.3.0", path = "../dizzy-macros" }
 
+[dev-dependencies]
+proptest = "1"
+
 [[test]]
 name = "ascii-str"
 required-features = ["alloc"]
@@ -35,4 +38,8 @@ required-features = ["alloc"]
 
 [[test]]
 name = "slice1"
+required-features = ["alloc"]
+
+[[test]]
+name = "properties"
 required-features = ["alloc"]

@@ -19,6 +19,7 @@ pub mod lib {
     pub use self::core::borrow;
     pub use self::core::clone;
     pub use self::core::convert;
+    pub use self::core::debug_assert;
     pub use self::core::default;
     pub use self::core::fmt;
     pub use self::core::marker;

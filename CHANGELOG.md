@@ -10,6 +10,11 @@ Versions 0.1.0 and 0.2.0 are unsound, and should not be used.
 - `derive(Into)` now generates code that compiles.
 - Owned types now repeat the where clause of the newtype, and support `?Sized` type parameters and const parameters of any type.
 - Trait implementations for inner types that mention associated types (like `[I::Item]`) or const parameters are now given the necessary bounds.
+- Constructors now compile if the inner type mentions a lifetime (like `[&'a str]`).
+- The `owned` attribute now supports owned types which don't implement `DerefMut` or `AsMut` (like `PathBuf`, `OsString`, and `CString`).
+- Invariants may now be given relative to `Self` when using `derive(TryFrom)`.
+- Invariants which are generic over the type of their parameter (like `fn(impl AsRef<str>)`) now work with mutable constructors.
+- Trailing commas are now accepted in `#[dizzy(...)]`.
 - Uninhabited error types no longer cause `unreachable_code` warnings.
 
 ### Changed
