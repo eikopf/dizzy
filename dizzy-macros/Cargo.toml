@@ -4,6 +4,7 @@ description = "Proc macros for the dizzy crate"
 edition = "2024"
 license.workspace = true
 version.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true

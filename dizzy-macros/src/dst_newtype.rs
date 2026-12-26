@@ -1,9 +1,9 @@
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::{
-    Attribute, Data, DeriveInput, Error, GenericArgument, Generics, Ident, Index, Member, Path,
-    PathArguments, ReturnType, Token, Type, TypeTuple, Visibility, WhereClause, WherePredicate,
-    parenthesized,
+    Attribute, Data, DeriveInput, Error, Expr, GenericArgument, Generics, Ident, Index, Member,
+    Path, PathArguments, ReturnType, Token, Type, TypeTuple, Visibility, WhereClause,
+    WherePredicate, parenthesized,
     parse::{Parse, ParseStream},
     parse_quote,
     punctuated::Punctuated,
@@ -18,8 +18,10 @@ mod keyword {
     syn::custom_keyword!(derive_owned);
     syn::custom_keyword!(error);
     syn::custom_keyword!(getter);
+    syn::custom_keyword!(into_inner);
     syn::custom_keyword!(invariant);
     syn::custom_keyword!(owned);
+    syn::custom_keyword!(owned_constructor);
     syn::custom_keyword!(transparent);
     syn::custom_keyword!(unsafe_constructor);
     syn::custom_keyword!(unsafe_constructor_mut);
@@ -63,11 +65,27 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let invariant = opts
         .invariant
         .ok_or_else(|| Error::new(ident.span(), "missing dizzy `invariant` attribute"))?;
+    let lib = lib_path(opts.crate_path.as_ref());
+
+    // UNSIZED CHECK
+
+    // `#[repr(transparent)]` permits the final field to be a ZST alongside a preceding non-ZST
+    // field, in which case the newtype does not have the same layout as its final field. A field
+    // which isn't `Sized` can't be a ZST, so requiring this rules that case out.
+    let unsized_check = quote_spanned! {inner_ty.span()=>
+        const _: () = {
+            #[allow(dead_code)]
+            fn check #impl_generics () #where_clause {
+                <#inner_ty as #lib::FinalFieldMustBeUnsized<_>>::check()
+            }
+        };
+    };
 
     // CONSTRUCTORS
 
     let make_constructor = |fn_descriptor: &FnDescriptor, is_mut, is_unsafe| {
         ConstructorDescriptor {
+            lib: &lib,
             ident,
             generics: &input.generics,
             inner_ty: &inner_ty,
@@ -132,6 +150,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     // trait implementations explicitly
     let trait_impls = opts.traits.into_iter().map(|trait_name| {
         trait_name.render_with(
+            &lib,
             ident.clone(),
             &input.generics,
             &invariant,
@@ -142,6 +161,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     // OWNED TYPE
     let owned_type_descriptor = opts.owned.as_ref().map(|descriptor| OwnedTypeDescriptor {
+        lib: &lib,
         newtype_ident: ident,
         generics: &input.generics,
         member: &member,
@@ -164,9 +184,33 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         quote! {}
     };
 
+    let owned_methods = match owned_type_descriptor.as_ref() {
+        Some(descriptor) => {
+            let constructor = opts.owned_constructor.as_ref().map(|fn_descriptor| {
+                descriptor.render_constructor(fn_descriptor, &invariant, opts.error_type.as_ref())
+            });
+            let into_inner = opts
+                .into_inner
+                .as_ref()
+                .map(|fn_descriptor| descriptor.render_into_inner(fn_descriptor));
+            quote! { #constructor #into_inner }
+        }
+        None => [
+            ("owned_constructor", &opts.owned_constructor),
+            ("into_inner", &opts.into_inner),
+        ]
+        .into_iter()
+        .filter_map(|(name, fn_descriptor)| {
+            let span = fn_descriptor.as_ref()?.ident.span();
+            Some(Error::new(span, format!("`{name}` requires `owned`")).into_compile_error())
+        })
+        .collect(),
+    };
+
     // RESULT
 
     Ok(quote! {
+        #unsized_check
         #impl_constructor
         #impl_constructor_mut
         #impl_unsafe_constructor
@@ -174,12 +218,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         #impl_getter
         #(#trait_impls)*
         #owned_type
+        #owned_methods
         #owned_trait_impls
     })
 }
 
 /// The data of a newtype constructor method.
 struct ConstructorDescriptor<'a> {
+    lib: &'a Path,
     ident: &'a Ident,
     generics: &'a Generics,
     inner_ty: &'a Type,
@@ -192,7 +238,7 @@ struct ConstructorDescriptor<'a> {
 
 impl ConstructorDescriptor<'_> {
     fn render(&self) -> TokenStream {
-        let lib = lib_path();
+        let lib = self.lib;
         let (impl_generics, ty_generics, where_clause) = self.generics.split_for_impl();
         let ident = self.ident;
         let inner_ty = self.inner_ty;
@@ -211,7 +257,13 @@ impl ConstructorDescriptor<'_> {
             quote! {}
         };
 
-        let transmute = transmute_ref(inner_ty, &quote! { Self }, &quote! { input }, self.is_mut);
+        let transmute = transmute_ref(
+            lib,
+            inner_ty,
+            &quote! { Self },
+            &quote! { input },
+            self.is_mut,
+        );
 
         let body = if self.is_unsafe {
             let debug_check = match error_ty {
@@ -257,6 +309,7 @@ impl ConstructorDescriptor<'_> {
         quote! {
             impl #impl_generics #ident #ty_generics #where_clause {
                 #(#attrs)*
+                #[allow(unreachable_code)] // reachable only if the error type is inhabited
                 #visibility #constness #unsafe_token fn #name (input: &#mutability #inner_ty) -> #return_ty {
                     #body
                 }
@@ -267,6 +320,7 @@ impl ConstructorDescriptor<'_> {
 
 /// The data needed to generate an owned counterpart for a DST newtype.
 struct OwnedTypeDescriptor<'a> {
+    lib: &'a Path,
     newtype_ident: &'a Ident,
     generics: &'a Generics,
     member: &'a NewtypeMember,
@@ -275,7 +329,7 @@ struct OwnedTypeDescriptor<'a> {
 
 impl OwnedTypeDescriptor<'_> {
     fn render(&self) -> TokenStream {
-        let lib = lib_path();
+        let lib = self.lib;
         let generics = self.generics;
         let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
         let ident = self.newtype_ident;
@@ -292,7 +346,7 @@ impl OwnedTypeDescriptor<'_> {
         } = self.descriptor;
 
         let owned_newtype_member = owned_newtype_member();
-        let phantom_ty_param = make_phantom_type(self.generics);
+        let phantom_ty_param = make_phantom_type(lib, self.generics);
 
         let where_clause_with = |ty, predicate| {
             concat_predicate_if_necessary(ty, generics, where_clause.cloned(), predicate)
@@ -328,12 +382,12 @@ impl OwnedTypeDescriptor<'_> {
             owned_inner_ty,
             parse_quote! { #owned_inner_ty: #lib::borrow::Borrow<#inner_ty> },
         );
-        let where_clause_to_owned = where_clause_with(
-            owned_inner_ty,
-            parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> },
-        );
-        let where_clause_cow = where_clause_with(
-            inner_ty,
+        // `ToOwned::Owned` is bounded by `Borrow<Self>`, so the bounds of the `Borrow` impl are
+        // necessary here too
+        let where_clause_to_owned = concat_predicate_if_necessary(
+            &parse_quote! { (#inner_ty, #owned_inner_ty) },
+            generics,
+            where_clause_borrow.clone(),
             parse_quote! { #inner_ty: #lib::ToOwned<Owned = #owned_inner_ty> },
         );
 
@@ -341,18 +395,19 @@ impl OwnedTypeDescriptor<'_> {
         // here because both Vec and String don't implement these traits; instead they rely on
         // the Deref, DerefMut, AsRef, and AsMut traits for the same functionality.
 
-        let mut cow_generics = self.generics.clone();
-        cow_generics.params.insert(0, parse_quote! { '__dizzy });
-        let (cow_impl_generics, _, _) = cow_generics.split_for_impl();
+        let ref_generics = with_ref_lifetime(generics);
+        let (ref_impl_generics, _, _) = ref_generics.split_for_impl();
 
         let newtype_ty = quote! { #ident #ty_generics };
-        let transmute_shared = transmute_ref(&inner_ty, &newtype_ty, &quote! { inner_ref }, false);
-        let transmute_mut = transmute_ref(&inner_ty, &newtype_ty, &quote! { inner_mut }, true);
-        let transmute_borrowed = transmute_ref(&inner_ty, &newtype_ty, &quote! { borrowed }, false);
+        let transmute_shared =
+            transmute_ref(lib, &inner_ty, &newtype_ty, &quote! { inner_ref }, false);
+        let transmute_mut = transmute_ref(lib, &inner_ty, &newtype_ty, &quote! { inner_mut }, true);
+        let transmute_borrowed =
+            transmute_ref(lib, &inner_ty, &newtype_ty, &quote! { borrowed }, false);
 
         quote! {
             #(#attrs)*
-            #visibility struct #name #generics {
+            #visibility struct #name #generics #where_clause {
                 __data: #lib::marker::PhantomData<#phantom_ty_param>,
                 #owned_newtype_member: #owned_inner_ty,
             }
@@ -433,10 +488,105 @@ impl OwnedTypeDescriptor<'_> {
                 }
             }
 
-            impl #cow_impl_generics #lib::convert::From<&'__dizzy #name #ty_generics> for #lib::Cow<'__dizzy, #ident #ty_generics> #where_clause_cow {
+            impl #ref_impl_generics #lib::convert::From<&'__dizzy #ident #ty_generics> for #lib::Cow<'__dizzy, #ident #ty_generics> #where_clause_to_owned {
+                #[inline(always)]
+                fn from(value: &'__dizzy #ident #ty_generics) -> Self {
+                    #lib::Cow::Borrowed(value)
+                }
+            }
+
+            impl #ref_impl_generics #lib::convert::From<&'__dizzy #name #ty_generics> for #lib::Cow<'__dizzy, #ident #ty_generics> #where_clause_to_owned {
                 #[inline(always)]
                 fn from(value: &'__dizzy #name #ty_generics) -> Self {
-                    #lib::Cow::Owned(<#ident #ty_generics as #lib::ToOwned>::to_owned(value))
+                    #lib::Cow::Borrowed(<#name #ty_generics as #lib::borrow::Borrow<#ident #ty_generics>>::borrow(value))
+                }
+            }
+        }
+    }
+
+    /// Renders the method which fallibly converts from the inner type of the owned type.
+    fn render_constructor(
+        &self,
+        fn_descriptor: &FnDescriptor,
+        invariant: &Path,
+        error_ty: Option<&Type>,
+    ) -> TokenStream {
+        let lib = self.lib;
+        let (impl_generics, ty_generics, where_clause) = self.generics.split_for_impl();
+        let inner_ty = &self.member.ty;
+        let owned_name = &self.descriptor.ident;
+        let owned_inner_ty = &self.descriptor.inner;
+        let owned_newtype_member = owned_newtype_member();
+        let FnDescriptor {
+            attrs,
+            visibility,
+            constness,
+            ident: name,
+        } = fn_descriptor;
+
+        let where_clause = concat_predicate_if_necessary(
+            owned_inner_ty,
+            self.generics,
+            where_clause.cloned(),
+            parse_quote! { #owned_inner_ty: #lib::ops::Deref<Target = #inner_ty> },
+        );
+
+        let checked = quote! { #invariant(<#owned_inner_ty as #lib::ops::Deref>::deref(&input)) };
+        let output = quote! {
+            Self { __data: #lib::marker::PhantomData, #owned_newtype_member: input }
+        };
+
+        let (return_ty, body) = match error_ty {
+            Some(error_ty) => (
+                quote! { #lib::Result<Self, #error_ty> },
+                quote! {
+                    match #checked {
+                        #lib::Err(error) => #lib::Err(error),
+                        #lib::Ok(()) => #lib::Ok(#output),
+                    }
+                },
+            ),
+            None => (
+                quote! { #lib::Option<Self> },
+                quote! {
+                    match #checked {
+                        false => #lib::None,
+                        true => #lib::Some(#output),
+                    }
+                },
+            ),
+        };
+
+        quote! {
+            impl #impl_generics #owned_name #ty_generics #where_clause {
+                #(#attrs)*
+                #[allow(unreachable_code)] // reachable only if the error type is inhabited
+                #visibility #constness fn #name (input: #owned_inner_ty) -> #return_ty {
+                    #body
+                }
+            }
+        }
+    }
+
+    /// Renders the method which extracts the inner value of the owned type.
+    fn render_into_inner(&self, fn_descriptor: &FnDescriptor) -> TokenStream {
+        let (impl_generics, ty_generics, where_clause) = self.generics.split_for_impl();
+        let owned_name = &self.descriptor.ident;
+        let owned_inner_ty = &self.descriptor.inner;
+        let owned_newtype_member = owned_newtype_member();
+        let FnDescriptor {
+            attrs,
+            visibility,
+            constness,
+            ident: name,
+        } = fn_descriptor;
+
+        quote! {
+            impl #impl_generics #owned_name #ty_generics #where_clause {
+                #(#attrs)*
+                #[inline(always)]
+                #visibility #constness fn #name (self) -> #owned_inner_ty {
+                    self.#owned_newtype_member
                 }
             }
         }
@@ -467,7 +617,7 @@ impl<'a> TryFrom<&'a Data> for NewtypeMember {
                 // 1. the struct has 0 fields; this is an error
                 // 2. the struct has 1 or more fields, in which case the last field must be the DST
                 //    member. the fact that this final field is an actual DST is *not* enforced
-                //    here, and must instead be enforced by the #[repr(transparent)] attribute
+                //    here, and is instead enforced by the unsized check generated by `expand`
 
                 let span = data_struct.struct_token.span;
                 let fields = &data_struct.fields;
@@ -475,7 +625,7 @@ impl<'a> TryFrom<&'a Data> for NewtypeMember {
                 match fields.len() {
                     0 => Err(Error::new(span, "expected at least one struct field")),
                     _ => {
-                        let field = fields.iter().last().unwrap();
+                        let field = fields.iter().next_back().unwrap();
                         let ty = field.ty.clone();
                         let member = field.ident.clone().map(Member::Named).unwrap_or_else(|| {
                             Member::Unnamed(Index {
@@ -494,6 +644,8 @@ impl<'a> TryFrom<&'a Data> for NewtypeMember {
 
 #[derive(Default)]
 struct DstNewtypeOpts {
+    /// The path to the `dizzy` crate, if it isn't `::dizzy`.
+    crate_path: Option<Path>,
     /// The path to the invariant function.
     invariant: Option<Path>,
     /// The error type `E` of the invariant function if it returns `Result<(), E>`.
@@ -512,6 +664,10 @@ struct DstNewtypeOpts {
     traits: Vec<TraitName>,
     /// The descriptor of the owned type to be generated.
     owned: Option<NewtypeDescriptor>,
+    /// The descriptor of the owned type's constructor to be generated.
+    owned_constructor: Option<FnDescriptor>,
+    /// The descriptor of the owned type's `into_inner` method to be generated.
+    into_inner: Option<FnDescriptor>,
     /// The trait names to be implemented for the owned type.
     owned_traits: Vec<TraitName>,
 }
@@ -547,6 +703,11 @@ impl DstNewtypeOpts {
                     eq_token: _,
                     descriptor,
                 } => try_set!(constructor_mut = descriptor, "constructor_mut", token.span),
+                Arg::Crate {
+                    crate_token: token,
+                    eq_token: _,
+                    path,
+                } => try_set!(crate_path = path, "crate", token.span),
                 // we allow multiple derive arguments to occur, and just collect all the trait
                 // names into a single vector
                 Arg::Derive { trait_names, .. } => opts.traits.extend(trait_names),
@@ -561,6 +722,11 @@ impl DstNewtypeOpts {
                     eq_token: _,
                     descriptor,
                 } => try_set!(getter = descriptor, "getter", token.span),
+                Arg::IntoInner {
+                    into_inner_token: token,
+                    eq_token: _,
+                    descriptor,
+                } => try_set!(into_inner = descriptor, "into_inner", token.span),
                 Arg::Invariant {
                     invariant_token: token,
                     eq_token: _,
@@ -571,6 +737,15 @@ impl DstNewtypeOpts {
                     eq_token: _,
                     descriptor,
                 } => try_set!(owned = descriptor, "owned", token.span),
+                Arg::OwnedConstructor {
+                    owned_constructor_token: token,
+                    eq_token: _,
+                    descriptor,
+                } => try_set!(
+                    owned_constructor = descriptor,
+                    "owned_constructor",
+                    token.span
+                ),
                 Arg::UnsafeConstructor {
                     unsafe_constructor_token: token,
                     eq_token: _,
@@ -625,6 +800,12 @@ enum Arg {
         eq_token: Token![=],
         descriptor: FnDescriptor,
     },
+    /// An argument of the form `crate = <path>`.
+    Crate {
+        crate_token: Token![crate],
+        eq_token: Token![=],
+        path: Path,
+    },
     /// An argument of the form `derive(<trait-name> (, <trait-name>)*)`
     Derive {
         derive_token: keyword::derive,
@@ -649,6 +830,12 @@ enum Arg {
         eq_token: Token![=],
         descriptor: FnDescriptor,
     },
+    /// An argument of the form `into_inner = <fn-descriptor>`.
+    IntoInner {
+        into_inner_token: keyword::into_inner,
+        eq_token: Token![=],
+        descriptor: FnDescriptor,
+    },
     /// An argument of the form `invariant = <path>`.
     Invariant {
         invariant_token: keyword::invariant,
@@ -660,6 +847,12 @@ enum Arg {
         owned_token: keyword::owned,
         eq_token: Token![=],
         descriptor: NewtypeDescriptor,
+    },
+    /// An argument of the form `owned_constructor = <fn-descriptor>`.
+    OwnedConstructor {
+        owned_constructor_token: keyword::owned_constructor,
+        eq_token: Token![=],
+        descriptor: FnDescriptor,
     },
     /// An argument of the form `unsafe_constructor = <fn-descriptor>`.
     UnsafeConstructor {
@@ -691,6 +884,12 @@ impl Parse for Arg {
                 eq_token: input.parse()?,
                 descriptor: input.parse()?,
             })
+        } else if lookahead.peek(Token![crate]) {
+            Ok(Self::Crate {
+                crate_token: input.parse()?,
+                eq_token: input.parse()?,
+                path: input.parse()?,
+            })
         } else if lookahead.peek(keyword::derive) {
             let content;
             Ok(Self::Derive {
@@ -717,6 +916,12 @@ impl Parse for Arg {
                 eq_token: input.parse()?,
                 descriptor: input.parse()?,
             })
+        } else if lookahead.peek(keyword::into_inner) {
+            Ok(Self::IntoInner {
+                into_inner_token: input.parse()?,
+                eq_token: input.parse()?,
+                descriptor: input.parse()?,
+            })
         } else if lookahead.peek(keyword::invariant) {
             Ok(Self::Invariant {
                 invariant_token: input.parse()?,
@@ -726,6 +931,12 @@ impl Parse for Arg {
         } else if lookahead.peek(keyword::owned) {
             Ok(Self::Owned {
                 owned_token: input.parse()?,
+                eq_token: input.parse()?,
+                descriptor: input.parse()?,
+            })
+        } else if lookahead.peek(keyword::owned_constructor) {
+            Ok(Self::OwnedConstructor {
+                owned_constructor_token: input.parse()?,
                 eq_token: input.parse()?,
                 descriptor: input.parse()?,
             })
@@ -837,14 +1048,16 @@ impl Parse for TraitName {
 impl TraitName {
     fn render_with(
         &self,
+        lib: &Path,
         def_name: Ident,
         generics: &Generics,
         invariant: &Path,
         member: &NewtypeMember,
         error_ty: Option<&Type>,
     ) -> TokenStream {
-        let lib = lib_path();
         let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+        let ref_generics = with_ref_lifetime(generics);
+        let (ref_impl_generics, _, _) = ref_generics.split_for_impl();
         let NewtypeMember {
             member: newtype_member,
             ty: inner_ty,
@@ -914,9 +1127,9 @@ impl TraitName {
                 }
             },
             TraitName::Into(_) => quote! {
-                impl #impl_generics #lib::convert::From<&#def_name #ty_generics> for &#inner_ty #where_clause {
+                impl #ref_impl_generics #lib::convert::From<&'__dizzy #def_name #ty_generics> for &'__dizzy #inner_ty #where_clause {
                     #[inline(always)]
-                    fn from(value: &#def_name #ty_generics) -> Self {
+                    fn from(value: &'__dizzy #def_name #ty_generics) -> Self {
                         &value.#newtype_member
                     }
                 }
@@ -961,6 +1174,7 @@ impl TraitName {
                 };
 
                 let transmute_mut = transmute_ref(
+                    lib,
                     inner_ty,
                     &quote! { #def_name #ty_generics },
                     &quote! { value },
@@ -968,6 +1182,7 @@ impl TraitName {
                 );
 
                 let transmute_ref = transmute_ref(
+                    lib,
                     inner_ty,
                     &quote! { #def_name #ty_generics },
                     &quote! { value },
@@ -1005,20 +1220,22 @@ impl TraitName {
                 };
 
                 quote! {
-                    impl #impl_generics #lib::convert::TryFrom<&#inner_ty> for &#def_name #ty_generics #where_clause {
+                    impl #ref_impl_generics #lib::convert::TryFrom<&'__dizzy #inner_ty> for &'__dizzy #def_name #ty_generics #where_clause {
                         type Error = #conversion_error_ty;
 
                         #[inline(always)]
-                        fn try_from(value: &#inner_ty) -> #lib::Result<Self, Self::Error> {
+                        #[allow(unreachable_code)] // reachable only if the error type is inhabited
+                        fn try_from(value: &'__dizzy #inner_ty) -> #lib::Result<Self, Self::Error> {
                             #try_from_ref_body
                         }
                     }
 
-                    impl #impl_generics #lib::convert::TryFrom<&mut #inner_ty> for &mut #def_name #ty_generics #where_clause {
+                    impl #ref_impl_generics #lib::convert::TryFrom<&'__dizzy mut #inner_ty> for &'__dizzy mut #def_name #ty_generics #where_clause {
                         type Error = #conversion_error_ty;
 
                         #[inline(always)]
-                        fn try_from(value: &mut #inner_ty) -> #lib::Result<Self, Self::Error> {
+                        #[allow(unreachable_code)] // reachable only if the error type is inhabited
+                        fn try_from(value: &'__dizzy mut #inner_ty) -> #lib::Result<Self, Self::Error> {
                             #try_from_mut_body
                         }
                     }
@@ -1029,7 +1246,7 @@ impl TraitName {
 
     /// Renders a trait name as the appropriate implementation for the owned type.
     fn render_owned_with(&self, descriptor: &OwnedTypeDescriptor<'_>) -> TokenStream {
-        let lib = lib_path();
+        let lib = descriptor.lib;
         let (impl_generics, ty_generics, where_clause) = descriptor.generics.split_for_impl();
 
         let newtype_ident = &descriptor.newtype_ident;
@@ -1124,12 +1341,12 @@ impl TraitName {
 }
 
 fn transmute_ref(
+    lib: &Path,
     from: &impl quote::ToTokens,
     to: &impl quote::ToTokens,
     expr: &impl quote::ToTokens,
     is_mut: bool,
 ) -> TokenStream {
-    let lib = lib_path();
     let mutability = if is_mut {
         quote! { mut }
     } else {
@@ -1155,12 +1372,18 @@ fn type_may_be_generic(ty: &Type, generics: &Generics) -> bool {
                 return true;
             }
 
-            // check if the path is a single identifier
-            match ty.path.get_ident() {
-                // single identifiers are generic if they appear as generic type parameters
-                Some(ident) => generics.type_params().any(|param| &param.ident == ident),
-                // longer paths are generic if any individual segment contains generics
-                None => ty
+            // paths are generic if they start with a generic parameter (e.g. `T` or `T::Item`), or
+            // if any individual segment contains generics. note that const parameters appear here
+            // because `N` is parsed as a type in `Foo<N>`
+            let starts_with_param = ty.qself.is_none()
+                && ty.path.leading_colon.is_none()
+                && ty.path.segments.first().is_some_and(|segment| {
+                    generics.type_params().any(|p| p.ident == segment.ident)
+                        || generics.const_params().any(|p| p.ident == segment.ident)
+                });
+
+            starts_with_param
+                || ty
                     .path
                     .segments
                     .iter()
@@ -1169,6 +1392,8 @@ fn type_may_be_generic(ty: &Type, generics: &Generics) -> bool {
                         PathArguments::AngleBracketed(args) => {
                             args.args.iter().any(|arg| match arg {
                                 GenericArgument::Type(ty) => type_may_be_generic(ty, generics),
+                                GenericArgument::Const(Expr::Lit(_)) => false,
+                                GenericArgument::Const(_) => true,
                                 _ => false,
                             })
                         }
@@ -1184,8 +1409,7 @@ fn type_may_be_generic(ty: &Type, generics: &Generics) -> bool {
                                     .iter()
                                     .any(|ty| type_may_be_generic(ty, generics))
                         }
-                    }),
-            }
+                    })
         }
         Type::Array(ty) => type_may_be_generic(&ty.elem, generics),
         Type::BareFn(ty) => {
@@ -1220,20 +1444,18 @@ fn type_may_be_generic(ty: &Type, generics: &Generics) -> bool {
 
 /// Converts a list of generic parameters into a single type that can be used as the parameter type
 /// for [`PhantomData`](std::marker::PhantomData).
-fn make_phantom_type(generics: &Generics) -> Type {
+fn make_phantom_type(lib: &Path, generics: &Generics) -> Type {
     let mut tuple: TypeTuple = parse_quote! { () };
 
-    // every type parameter is encoded as its identifier and appended
+    // every type parameter is wrapped in its own `PhantomData`, since it may be `?Sized`
     for type_param in generics.type_params() {
         let ident = &type_param.ident;
-        tuple.elems.push(Type::Path(parse_quote! { #ident }));
+        tuple
+            .elems
+            .push(parse_quote! { #lib::marker::PhantomData<#ident> });
     }
 
-    // every const parameter is encoded as the array `[(); {param}]` and appended
-    for const_param in generics.const_params() {
-        let ident = &const_param.ident;
-        tuple.elems.push(parse_quote! { [(); #ident] });
-    }
+    // const parameters are omitted, since they don't need to be used
 
     // each lifetime parameter is encoded as a reference `&{lifetime} ()` and appended
     for lifetime_param in generics.lifetimes() {
@@ -1277,9 +1499,23 @@ fn owned_newtype_member() -> Ident {
     parse_quote! { __dizzy_owned_inner }
 }
 
-/// Returns the path to the `lib` facade module.
-fn lib_path() -> Path {
-    parse_quote! { ::dizzy::lib }
+/// Returns the path to the `lib` facade module within the given path to the `dizzy` crate, which
+/// defaults to `::dizzy`.
+fn lib_path(crate_path: Option<&Path>) -> Path {
+    match crate_path {
+        Some(path) => parse_quote! { #path::lib },
+        None => parse_quote! { ::dizzy::lib },
+    }
+}
+
+/// Returns the given generics with an additional `'__dizzy` lifetime parameter.
+///
+/// Impls that convert between references must use this lifetime for both, because two elided
+/// lifetimes in an impl header are distinct and `transmute` will silently convert between them.
+fn with_ref_lifetime(generics: &Generics) -> Generics {
+    let mut generics = generics.clone();
+    generics.params.insert(0, parse_quote! { '__dizzy });
+    generics
 }
 
 /// Returns `true` iff `input` matches `#[repr(transparent)]`
@@ -1424,6 +1660,23 @@ mod tests {
     fn generic_in_non_final_segment() {
         let g = generics_with_t();
         check(parse_quote! { Foo::<T>::Bar }, &g, true);
+    }
+
+    #[test]
+    fn associated_type_of_param() {
+        let g = generics_with_t();
+        check(parse_quote! { T::Item }, &g, true);
+        check(parse_quote! { [T::Item] }, &g, true);
+        check(parse_quote! { U::Item }, &g, false);
+        check(parse_quote! { ::T::Item }, &g, false);
+    }
+
+    #[test]
+    fn const_arguments() {
+        let g: Generics = parse_quote! { <const N: usize> };
+        check(parse_quote! { Foo<N> }, &g, true);
+        check(parse_quote! { Foo<{ N }> }, &g, true);
+        check(parse_quote! { Foo<4> }, &g, false);
     }
 
     #[test]

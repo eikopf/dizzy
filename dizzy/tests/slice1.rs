@@ -58,7 +58,7 @@ fn cow_from_owned() {
     let slice1: &Slice1<i32> = Slice1::new(&[1, 2, 3]).unwrap();
     let vec1: Vec1<i32> = slice1.to_owned();
     let cow: Cow<'_, Slice1<i32>> = Cow::from(&vec1);
-    assert!(matches!(cow, Cow::Owned(_)));
+    assert!(matches!(cow, Cow::Borrowed(_)));
     assert_eq!(cow.get(), &[1, 2, 3]);
 }
 

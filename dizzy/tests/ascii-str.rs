@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use dizzy::DstNewtype;
 
 #[derive(DstNewtype)]
@@ -7,7 +9,8 @@ use dizzy::DstNewtype;
 #[dizzy(unsafe_constructor = pub new_unchecked)]
 #[dizzy(getter = const get)]
 #[dizzy(owned = /** An owned [`AsciiStr`] */ #[derive(Debug)] pub AsciiString(String))]
-#[dizzy(derive(AsRef, Debug, Deref, TryFrom))]
+#[dizzy(owned_constructor = pub from_string, into_inner = pub into_string)]
+#[dizzy(derive(AsRef, Debug, Deref, Into, TryFrom))]
 pub struct AsciiStr(str);
 
 #[test]
@@ -77,4 +80,57 @@ fn try_from_impl() {
     assert!(<&AsciiStr>::try_from("").is_ok());
     assert!(<&AsciiStr>::try_from("lorem ipsum").is_ok());
     assert!(<&AsciiStr>::try_from("ω").is_err_and(|()| true));
+}
+
+#[test]
+fn try_from_mut_impl() {
+    let mut valid = String::from("lorem ipsum");
+    assert!(<&mut AsciiStr>::try_from(valid.as_mut_str()).is_ok());
+
+    let mut invalid = String::from("ω");
+    assert!(<&mut AsciiStr>::try_from(invalid.as_mut_str()).is_err());
+}
+
+#[test]
+fn into_impl() {
+    let s = AsciiStr::new("hello").unwrap();
+    let inner: &str = s.into();
+    assert_eq!(inner, "hello");
+}
+
+#[test]
+fn conversions_preserve_the_input_lifetime() {
+    fn round_trip<'a>(input: &'a str) -> &'a str {
+        let ascii: &'a AsciiStr = input.try_into().unwrap();
+        ascii.into()
+    }
+
+    let input = String::from("hello");
+    assert_eq!(round_trip(&input), "hello");
+}
+
+#[test]
+fn owned_constructor_agrees_with_invariant() {
+    for c in '\0'..='\u{2ff}' {
+        let input = format!("a{c}z");
+        let is_ascii = input.is_ascii();
+        assert_eq!(AsciiString::from_string(input).is_some(), is_ascii);
+    }
+}
+
+#[test]
+fn owned_round_trip_does_not_reallocate() {
+    let input = String::from("hello");
+    let ptr = input.as_ptr();
+    let output = AsciiString::from_string(input).unwrap().into_string();
+    assert_eq!(output, "hello");
+    assert_eq!(output.as_ptr(), ptr);
+}
+
+#[test]
+fn cow_from_newtype() {
+    let s = AsciiStr::new("hello").unwrap();
+    let cow: Cow<'_, AsciiStr> = s.into();
+    assert!(matches!(cow, Cow::Borrowed(_)));
+    assert_eq!(cow.get(), "hello");
 }
