@@ -22,7 +22,7 @@ fn cow_from_owned() {
     let s: &Str<'_, '_, ()> = Str::new("hello").unwrap();
     let buf: StrBuf<'_, '_, ()> = s.to_owned();
     let cow: Cow<'_, Str<'_, '_, ()>> = Cow::from(&buf);
-    assert!(matches!(cow, Cow::Owned(_)));
+    assert!(matches!(cow, Cow::Borrowed(_)));
 }
 
 #[test]

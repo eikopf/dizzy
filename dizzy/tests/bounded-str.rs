@@ -20,6 +20,8 @@ fn bounded_str_invariant(value: &str) -> Result<(), TryFromStrError> {
 #[dizzy(invariant = bounded_str_invariant)]
 #[dizzy(constructor = /** Fallibly converts from a [`str`] reference. */ pub try_from_str)]
 #[dizzy(error = TryFromStrError)]
+#[dizzy(owned = #[derive(Debug, PartialEq)] BoundedString(String))]
+#[dizzy(owned_constructor = try_from_string)]
 struct BoundedStr(str);
 
 #[test]
@@ -37,5 +39,21 @@ fn constructor_errors() {
     assert_eq!(
         BoundedStr::try_from_str(&buf),
         Err(TryFromStrError::TooLarge(256))
+    );
+}
+
+#[test]
+fn owned_constructor_errors() {
+    let try_from_len = |len| BoundedString::try_from_string(".".repeat(len));
+
+    assert_eq!(
+        try_from_len(0),
+        Err((String::new(), TryFromStrError::Empty))
+    );
+    assert!(try_from_len(1).is_ok());
+    assert!(try_from_len(255).is_ok());
+    assert_eq!(
+        try_from_len(256),
+        Err((".".repeat(256), TryFromStrError::TooLarge(256)))
     );
 }

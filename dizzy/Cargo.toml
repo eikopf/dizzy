@@ -4,6 +4,7 @@ description = "Macros for safely interacting with DST newtypes"
 edition = "2024"
 license.workspace = true
 version.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
@@ -14,4 +15,31 @@ alloc = []
 std = ["alloc"]
 
 [dependencies]
-dizzy-macros = { version = "=0.2.0", path = "../dizzy-macros" }
+dizzy-macros = { version = "=0.3.0", path = "../dizzy-macros" }
+
+[dev-dependencies]
+proptest = "1"
+
+[[test]]
+name = "ascii-str"
+required-features = ["alloc"]
+
+[[test]]
+name = "bounded-str"
+required-features = ["alloc"]
+
+[[test]]
+name = "complex-generics"
+required-features = ["alloc"]
+
+[[test]]
+name = "generics"
+required-features = ["alloc"]
+
+[[test]]
+name = "slice1"
+required-features = ["alloc"]
+
+[[test]]
+name = "properties"
+required-features = ["alloc"]

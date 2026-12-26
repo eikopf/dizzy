@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo doc --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.88", stable]
+        features: ["", --no-default-features, --no-default-features --features alloc]
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal && rustup default ${{ matrix.toolchain }}
+      - run: cargo test -p dizzy ${{ matrix.features }}
+      - run: cargo test -p dizzy-macros
+
+  no-std:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal -t thumbv7m-none-eabi && rustup default stable
+      - run: cargo build -p dizzy --target thumbv7m-none-eabi --no-default-features
+      - run: cargo build -p dizzy --target thumbv7m-none-eabi --no-default-features --features alloc
+
+  nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install nightly --profile minimal -c miri,rust-src && rustup default nightly
+      - run: cargo miri test -p dizzy --tests
+        env:
+          MIRIFLAGS: -Zmiri-tree-borrows -Zmiri-disable-isolation
+          PROPTEST_CASES: 16
+          PROPTEST_DISABLE_FAILURE_PERSISTENCE: 1
+      # the error codes of compile_fail tests are only checked on nightly
+      - run: cargo test -p dizzy --doc

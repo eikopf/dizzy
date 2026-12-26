@@ -66,7 +66,7 @@ To implement all these newtypes, their traits, methods, and corresponding owned 
 By itself, applying `#[derive(DstNewtype)]` does almost nothing[^derive-dst-newtype-effects] except error if the `invariant` attribute has not been set. To generate methods and trait implementations, more attributes must be set using attributes of the forms `#[dizzy(<key> = <value>)]` and `#[dizzy(<key>(...))]`. These values can be set in multiple attributes, or within a single attribute delimited by commas.
 
 ### `invariant` and `error`
-The `invariant` attribute must be set to the [path](https://doc.rust-lang.org/reference/expressions/path-expr.html) of a function, which must take a single parameter of type `&T` and return either `bool` or `Result<(), E>` (for the inner type `T` and designated error type `E`. It is the only mandatory attribute, since it describes which values of the inner type are valid as values of the subtype.
+The `invariant` attribute must be set to the [path](https://doc.rust-lang.org/reference/expressions/path-expr.html) of a function, which must take a single parameter of type `&T` and return either `bool` or `Result<(), E>` (for the inner type `T` and designated error type `E`). It is the only mandatory attribute, since it describes which values of the inner type are valid as values of the subtype.
 
 If the invariant function returns `Result<(), E>`, then the attribute `error = <ty>` (in which `<ty>` is the [type expression](https://doc.rust-lang.org/reference/types.html#r-type.name) corresponding to `E`) must be set; setting `error` when the invariant function returns `bool` will cause a compilation error.
 
@@ -94,17 +94,29 @@ The `unsafe_constructor_mut` has the same syntax as `unsafe_constructor`, with t
 The `getter` attribute may be set to a [function descriptor](#function-descriptor), in which case a single corresponding method is generated with the signature `(&Self) -> &Inner`. This method simply returns a reference to the underlying value of the inner type.
 
 ### `owned`
-The `owned` attribute may be set to a [newtype descriptor](#newtype-descriptor), in which case a single corresponding type is generated to represent the _owned_ version of the newtype. This type will have the same generic parameters and where clauses as the newtype, and implements the following traits automatically:
+The `owned` attribute may be set to a [newtype descriptor](#newtype-descriptor), in which case a single corresponding type is generated to represent the _owned_ version of the newtype. This type will have the same generic parameters and where clauses as the newtype, and implements the following traits automatically (where `Inner` and `OwnedInner` are the inner types of the newtype and the owned type respectively):
 - [`impl Clone for Owned`](core::clone::Clone)
 - [`impl From<&Newtype> for Owned`](core::convert::From)
-- [`impl From<&mut Newtype> for Owned`](core::convert::TryFrom)
+- [`impl From<&mut Newtype> for Owned`](core::convert::From)
 - [`impl Deref<Target = Newtype> for Owned`](core::ops::Deref)
-- [`impl DerefMut for Owned`](core::ops::DerefMut)
+- [`impl DerefMut for Owned`](core::ops::DerefMut), if `OwnedInner: DerefMut`
 - [`impl AsRef<Newtype> for Owned`](core::convert::AsRef)
-- [`impl AsMut<Newtype> for Owned`](core::convert::AsMut)
+- [`impl AsMut<Newtype> for Owned`](core::convert::AsMut), if `OwnedInner: AsMut<Inner>`
 - [`impl Borrow<Newtype> for Owned`](core::borrow::Borrow)
 - [`impl ToOwned<Owned = Owned> for Newtype`](std::borrow::ToOwned)
 - [`impl From<&'a Newtype> for Cow<'a, Newtype>`](std::borrow::Cow)
+- [`impl From<&'a Owned> for Cow<'a, Newtype>`](std::borrow::Cow)
+
+The inner type of the owned type must be the `Owned` type of `Inner` as given by [`ToOwned`](std::borrow::ToOwned), e.g. `String` for `str` or `Vec<T>` for `[T]`. This attribute requires the `alloc` feature.
+
+### `owned_constructor` and `into_inner`
+These attributes may each be set to a [function descriptor](#function-descriptor), and both require the [`owned`](#owned) attribute. Neither generated method will clone the inner value.
+
+The `owned_constructor` attribute generates a single method on `Owned` that calls the [invariant](#invariant-and-error) function on the dereferenced input. If the invariant is unsuccessful, the input is returned to the caller. For the inner type `OwnedInner` of the owned type, it has the following signature:
+- `(OwnedInner) -> Result<Owned, (OwnedInner, E)>` if the `error` attribute is defined as `E`.
+- `(OwnedInner) -> Result<Owned, OwnedInner>` otherwise.
+
+The `into_inner` attribute generates a single method on `Owned` with the signature `(Owned) -> OwnedInner`.
 
 ### `derive`
 The `derive` attribute takes the form `derive(<ident> (, <ident>)*)`, in which each identifier corresponds to a trait implementation. The valid identifiers are as follows:
@@ -120,6 +132,9 @@ The `derive` attribute takes the form `derive(<ident> (, <ident>)*)`, in which e
 The `derive_owned` attribute has the same syntax as the `derive` attribute, and accepts the following identifiers:
 - `Debug` will generate a `Debug` implementation for `Owned` that matches the one generated for `Self`.
 - `IntoBoxed` will generate a `From<Owned>` implementation for `Box<Self>` by calling `Into::into` on the inner field of the owned struct.
+
+### `crate`
+The `crate` attribute may be set to the path of the `dizzy` crate, and defaults to `::dizzy`. It is only necessary if you have renamed `dizzy` in your `Cargo.toml`, or if you are using it via a reexport.
 
 ## Syntax
 
@@ -147,11 +162,14 @@ identifier      = ? The Rust Reference §2.3  ? ;
 type            = ? The Rust Reference §10.1 ? ;
 ```
 
+## Limitations
+If the inner type is itself a type parameter, as in `struct Newtype<T: ?Sized>(T)`, then the `owned` attribute and the `TryFrom` and `Into` derives will generate code which doesn't compile. In the latter case this is because the generated implementations would violate Rust's coherence rules.
+
 ## Mutability
 In general, it is unsound to provide (safe) mutable access to the inner value of a newtype. As a simple example, consider the `AsciiStr` type defined above: if you had mutable access to the underlying `str` then you could very easily replace one of the bytes of the string with a byte outside the ASCII range. For this reason, `dizzy` does not provide facilities for automatically generating mutable getters[^mutable-constructors-are-allowed] or implementing the [`DerefMut`](core::ops::DerefMut) trait, among other potentially unsound operations.
 
 However, it is trivial to convert from `&mut Self` to `&mut Inner` within the defining module, and there are clearly cases where this conversion is useful. So the contract for mutability is as follows: you **must** ensure that all usages of mutable references to the inner value uphold the invariant of the newtype. Avoid interacting with the inner value directly rather than through generated methods as much as possible. Violating the invariant may cause undefined behavior, and will almost certainly cause logical bugs.
 
-[^derive-dst-newtype-effects]: This isn't quite true, since `DstNewtype` will produce an error if the subject item is not a struct with at least one member, and also if that struct does not have the `#[repr(transparent)]` attribute. That transparency check is particularly important because the rest of the crate relies on newtype structs having the same representation as their underlying types.
+[^derive-dst-newtype-effects]: This isn't quite true, since `DstNewtype` will produce an error if the subject item is not a struct with at least one member, if the final member is not dynamically sized, and also if that struct does not have the `#[repr(transparent)]` attribute. That transparency check is particularly important because the rest of the crate relies on newtype structs having the same representation as their underlying types.
 
 [^mutable-constructors-are-allowed]: The reverse is not true, and mutable constructors (sending `&mut Inner` to `&mut Self`) are perfectly sound; consider the example of [`str::from_utf8_mut`].

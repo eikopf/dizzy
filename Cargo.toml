@@ -3,7 +3,8 @@ resolver = "2"
 members = ["dizzy", "dizzy-macros"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
+rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/eikopf/dizzy"
 keywords = ["newtype", "dst", "derive", "macros"]
