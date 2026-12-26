@@ -114,7 +114,7 @@ fn owned_constructor_agrees_with_invariant() {
     for c in '\0'..='\u{2ff}' {
         let input = format!("a{c}z");
         let is_ascii = input.is_ascii();
-        assert_eq!(AsciiString::from_string(input).is_some(), is_ascii);
+        assert_eq!(AsciiString::from_string(input).is_ok(), is_ascii);
     }
 }
 
@@ -125,6 +125,15 @@ fn owned_round_trip_does_not_reallocate() {
     let output = AsciiString::from_string(input).unwrap().into_string();
     assert_eq!(output, "hello");
     assert_eq!(output.as_ptr(), ptr);
+}
+
+#[test]
+fn owned_constructor_returns_rejected_input() {
+    let input = String::from("λ");
+    let ptr = input.as_ptr();
+    let rejected = AsciiString::from_string(input).unwrap_err();
+    assert_eq!(rejected, "λ");
+    assert_eq!(rejected.as_ptr(), ptr);
 }
 
 #[test]

@@ -137,10 +137,13 @@ proptest! {
             <&mut Sorted<u8>>::try_from(&mut *items).map(|s| &**s as *const _),
             expected.map(|()| expected_slice)
         );
-        prop_assert_eq!(
-            SortedVec::from_vec(items).map(|s| std::ptr::from_ref(s.into_vec().as_slice())),
-            expected.map(|()| expected_slice)
-        );
+        // the input is returned if it's rejected, so its allocation is preserved in either case
+        let (actual_items, actual) = match SortedVec::from_vec(items) {
+            Ok(sorted) => (sorted.into_vec(), Ok(())),
+            Err((items, error)) => (items, Err(error)),
+        };
+        prop_assert_eq!(actual, expected);
+        prop_assert_eq!(std::ptr::from_ref(actual_items.as_slice()), expected_slice);
     }
 
     #[test]

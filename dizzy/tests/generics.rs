@@ -13,6 +13,7 @@ fn any_slice<T>(_: &[T]) -> bool {
     true
 }
 
+#[derive(Debug)]
 struct CopyVec<T: Copy>(Vec<T>);
 
 impl<T: Copy> std::ops::Deref for CopyVec<T> {

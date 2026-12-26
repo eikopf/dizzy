@@ -112,9 +112,9 @@ The inner type of the owned type must be the `Owned` type of `Inner` as given by
 ### `owned_constructor` and `into_inner`
 These attributes may each be set to a [function descriptor](#function-descriptor), and both require the [`owned`](#owned) attribute. Neither generated method will clone the inner value.
 
-The `owned_constructor` attribute generates a single method on `Owned` that calls the [invariant](#invariant-and-error) function on the dereferenced input. The input is dropped if the invariant is unsuccessful. For the inner type `OwnedInner` of the owned type, it has the following signature:
-- `(OwnedInner) -> Result<Owned, E>` if the `error` attribute is defined as `E`.
-- `(OwnedInner) -> Option<Owned>` otherwise.
+The `owned_constructor` attribute generates a single method on `Owned` that calls the [invariant](#invariant-and-error) function on the dereferenced input. If the invariant is unsuccessful, the input is returned to the caller. For the inner type `OwnedInner` of the owned type, it has the following signature:
+- `(OwnedInner) -> Result<Owned, (OwnedInner, E)>` if the `error` attribute is defined as `E`.
+- `(OwnedInner) -> Result<Owned, OwnedInner>` otherwise.
 
 The `into_inner` attribute generates a single method on `Owned` with the signature `(Owned) -> OwnedInner`.
 

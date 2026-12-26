@@ -548,20 +548,20 @@ impl OwnedTypeDescriptor<'_> {
 
         let (return_ty, body) = match error_ty {
             Some(error_ty) => (
-                quote! { #lib::Result<Self, #error_ty> },
+                quote! { #lib::Result<Self, (#owned_inner_ty, #error_ty)> },
                 quote! {
                     match #checked {
-                        #lib::Err(error) => #lib::Err(error),
+                        #lib::Err(error) => #lib::Err((input, error)),
                         #lib::Ok(()) => #lib::Ok(#output),
                     }
                 },
             ),
             None => (
-                quote! { #lib::Option<Self> },
+                quote! { #lib::Result<Self, #owned_inner_ty> },
                 quote! {
                     match #checked {
-                        false => #lib::None,
-                        true => #lib::Some(#output),
+                        false => #lib::Err(input),
+                        true => #lib::Ok(#output),
                     }
                 },
             ),

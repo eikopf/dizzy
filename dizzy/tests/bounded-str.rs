@@ -46,8 +46,14 @@ fn constructor_errors() {
 fn owned_constructor_errors() {
     let try_from_len = |len| BoundedString::try_from_string(".".repeat(len));
 
-    assert_eq!(try_from_len(0), Err(TryFromStrError::Empty));
+    assert_eq!(
+        try_from_len(0),
+        Err((String::new(), TryFromStrError::Empty))
+    );
     assert!(try_from_len(1).is_ok());
     assert!(try_from_len(255).is_ok());
-    assert_eq!(try_from_len(256), Err(TryFromStrError::TooLarge(256)));
+    assert_eq!(
+        try_from_len(256),
+        Err((".".repeat(256), TryFromStrError::TooLarge(256)))
+    );
 }

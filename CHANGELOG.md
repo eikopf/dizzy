@@ -22,6 +22,6 @@ Versions 0.1.0 and 0.2.0 are unsound, and should not be used.
 - The minimum supported Rust version is now declared as 1.88.
 
 ### Added
-- The `owned_constructor` and `into_inner` attributes.
+- The `owned_constructor` and `into_inner` attributes. Generated owned constructors return their input if the invariant is unsuccessful.
 - The `crate` attribute.
 - `From<&Newtype> for Cow<Newtype>`, which was previously documented but not implemented.
